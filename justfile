@@ -10,4 +10,5 @@ check:
 
 # The fuzz target for 10 minutes (needs nightly and cargo-fuzz). CI runs this on main.
 fuzz seconds="600":
-    cd fuzz && cargo +nightly fuzz run decode -- -max_total_time={{seconds}} -max_len=70000
+    # The host target named, since a prebuilt cargo-fuzz otherwise builds for the target it was built for (musl in CI).
+    cd fuzz && cargo +nightly fuzz run --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" decode -- -max_total_time={{seconds}} -max_len=70000
