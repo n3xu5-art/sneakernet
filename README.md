@@ -4,7 +4,7 @@ Sneakernet is how n3xu5 messages and files travel when nobody is online: on a st
 over any link that comes and goes. It carries the same sealed messages n3xu5 does, and a carrier learns almost nothing from what they carry:
 not who wrote it, not who it is for, not what it is.
 
-This repository holds the first two parts of the suite:
+This repository holds the first parts of the suite:
 
 - **`sneakernet-bundle`** (`crates/bundle`): the bundle. A strict profile of a BPv7 bundle (RFC 9171) with no sender, no reports, no
   fragments, a random mailbox as destination, a day instead of a clock time and one payload. `Bundle::decode` refuses, whole and by name,
@@ -13,8 +13,25 @@ This repository holds the first two parts of the suite:
   `README.txt` anyone can read. Putting never overwrites; taking reads only plain files of a safe size and names everything else it
   leaves alone. Nothing is ever deleted.
 
-Nothing here encrypts: the payload is whatever the caller hands in, in practice a sealed envelope (the next part of the suite).
+- **`sneakernet-seal`** (`crates/seal`): the envelope, and the keys that make and open it. One OpenPGP message, signed and sealed, every
+  one the same shape and padded to a fixed set of sizes, so that a carrier can tell neither who it is for nor how many.
+- **`sneakernet-cli`** (`crates/sn`): the program, `sn`. Two people make a key each, trade contact cards, check a safety number together, and
+  then send and take files by a stick, or any folder.
+
 Nothing here touches a network, and `just check` proves it.
+
+## Using `sn`
+
+```
+sn id new "Your Name"                  # a key, with a passphrase you type twice
+sn card bob                            # a card for Bob: a fresh mailbox only he is told
+sn contact add bob bob-card.sncard     # read his card; both read out the safety number; say yes if it matches
+sn send --to bob --on /media/stick report.pdf
+sn take /media/stick                   # what is meant for you goes in a new folder under your store
+```
+
+Your files are kept in `$SN_HOME`, or else your data folder (`~/.local/share/sneakernet`). Every key is shown with "Not yet post-quantum.".
+`SPEC.md` §5 and §6 say exactly what a card, the safety number and each command are.
 
 ## Read next
 
@@ -32,6 +49,9 @@ just check
 
 runs the format check, clippy with warnings as errors, the tests (including property tests that `decode` never panics on any bytes),
 `cargo deny check` (licences, advisories, and a ban on every networking crate) and `scripts/no-network.sh`.
+
+`just trial` builds `sn` and runs Alice, Bob and Carol in three rootless Podman containers with no network and a stick between them
+(`scripts/trial.sh`; it needs Podman, and says so plainly if it is missing). CI runs it too.
 
 `just fuzz` runs the `decode` fuzz target for ten minutes (nightly Rust and `cargo-fuzz`). CI does it on every push to `main`.
 

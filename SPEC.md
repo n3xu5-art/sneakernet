@@ -1,8 +1,8 @@
-# Sneakernet bundle, folder and envelope: specification (SN-1a, SN-1b)
+# Sneakernet bundle, folder, envelope and `sn`: specification (SN-1a, SN-1b, SN-1c)
 
 This is what `sneakernet-bundle` and `sneakernet-folder` build and read today. The reasons are in n3xu5's
 `docs/design/SNEAKERNET.md` (§3, §4.1). Where this text and the code disagree, the tests in `crates/*/tests` say which is right, and one
-of them is a bug. The envelope (what is inside the payload) is not part of this document yet; it is SN-1b.
+of them is a bug. The envelope (what is inside the payload) is §4 (SN-1b); the contact card, the safety number and the `sn` program are §5 and §6 (SN-1c).
 
 The words "must" and "refused" are meant exactly: a reader that finds a bundle breaking a "must" refuses the **whole bundle** and says
 which rule, using the name in the right-hand column of §2.2 (the `Refused` type). No refusal includes any of the bundle's bytes.
@@ -271,3 +271,107 @@ signing subkey GnuPG made, a NIST key refused for sealing, and a key GnuPG made 
 `secret::make_key` makes version 4 keys: Ed25519 to certify and sign, a Curve25519 subkey to encrypt to, each part protected with the
 passphrase (AES-256, iterated and salted SHA-256). Keys GnuPG makes with its defaults work too. **Not post-quantum** (design §6): the
 opt-in post-quantum keys are queue row 78, and will need their own packet kind in 4.1.
+
+## 5. The contact card and the safety number
+
+Two people who meet trade **cards**. A card is how one person gives the other a key and a mailbox, and the safety number is how the two of
+them check that what each received is what the other gave.
+
+### 5.1 The card
+
+A card is a file, `<name>.sncard`, holding one CBOR map with text keys, in this order, written one way only (the same deterministic encoding
+as the envelope's inner part, §4.2), and nothing after it:
+
+| Key | Type | Rule |
+|---|---|---|
+| `v` | unsigned | `1` |
+| `name` | text | What they call themselves: 1 to 64 characters, none a control character, and none that hides or reorders text (the bidirectional marks, embeddings and isolates, the zero-width characters, the byte order mark) |
+| `mailbox` | text | `dtn://sn/` and 26 letters (§2.1). Never the group endpoint `dtn://sn/~drop`: a card gives a mailbox of its own |
+| `key` | bytes | Their binary transferable public key (RFC 9580 §10.1), one key, as `Recipient::to_bytes` writes it and `Recipients::parse_binary` reads it |
+
+A card is at most 64 KiB, checked before it is read. A reader refuses a card that is not a map of exactly those four keys in that order, that
+has anything after the map, a name or mailbox outside its rule, a key that can't be read as one public key (or is a secret key), or that is
+not exactly what writing it again gives (so a map of indefinite length, or an integer written longer than it needs, is refused). The mailbox in
+a card is the one **its maker gave to the person it is for**: it is where that person sends, so each person is given a different one.
+
+A reader that adds a contact also tries sealing an envelope to the card's key, and when that can't be done (an RSA key, a key that has expired or
+was revoked) says why in the words of the seal crate, before anything is saved.
+
+### 5.2 The safety number
+
+The number is made from both cards, so that a swapped key or a swapped mailbox changes it:
+
+1. For each person, a **pair**: the fingerprint bytes of their key (20 for a version 4 key), then the mailbox text of their card as UTF-8, each
+   written as a 4-byte big-endian length and then the bytes. A pair can't be moved a byte to the right or left without changing.
+2. The two pairs are sorted bytewise, so both people compute the same, and their SHA-256 is taken over the first pair and then the second.
+3. It is shown as **6 groups of 5 digits**. Each group is 5 bytes of the hash, in order from the first, as a big-endian integer modulo 100,000,
+   written with leading zeros (so the last two bytes of the 32 are not used).
+
+Each person uses their own card (the fingerprint of their key and the mailbox they gave to that person) and the card they received. The two
+people read their numbers to one another, in person or by a way they trust, and only if the numbers are the same do they keep one another.
+
+## 6. `sn`
+
+`sn` is the program two people use (`crates/sn`, package `sneakernet-cli`). It writes no cryptography: it calls `envelope::seal` and
+`envelope::open` and `secret::make_key`, and the one hash it makes is the safety number's. It uses no network, and the gate checks that.
+
+### 6.1 The store
+
+A folder, `$SN_HOME` if that is set, else the data folder of the system (`$XDG_DATA_HOME`, or `~/.local/share`) and `sneakernet`. The folder is
+mode 0700 and each file 0600, each written to a temporary file in the same folder and renamed into place. It holds plain files:
+
+| File | Holds |
+|---|---|
+| `me.key` | The armoured secret key, protected by the passphrase (`secret::make_key`) |
+| `me.pub` | Its public part |
+| `me.name` | The name given to `sn id new`, which a card says |
+| `mailboxes` | One line for each mailbox given out: `<mailbox> <contact name>` |
+| `contacts/<name>.sncard` | Each contact's card, as received. A contact name is 1 to 32 characters: lowercase letters, digits and `-` |
+| `seen` | The `id` of every envelope taken, one per line, in hexadecimal |
+| `said-signature` | Present once the first `send` has said what a signature proves |
+| `received/<YYYY-MM-DD>-<contact>-<n>/` | The files of one envelope taken, `n` counting up from 1 for the day and the contact |
+
+There is one identity in this slice.
+
+### 6.2 The commands
+
+Each says what it did in plain sentences, with no colour and no emoji, and an error says what to do next. The exit status is 0 on success, 1 on a
+refusal, and 2 on a mistake in the arguments. A key is never shown without "Not yet post-quantum.".
+
+- **`sn id new <name>`** makes the key. It refuses if `me.key` exists, asks for the passphrase twice (at least `MIN_PASSPHRASE` characters), and
+  shows the fingerprint in groups of four.
+- **`sn card <contact> [-o <file>]`** makes a fresh mailbox for that contact, records it in `mailboxes`, and writes the card (by default
+  `<name>-for-<contact>.sncard` in the current folder, the name with anything but letters, digits, `-` and `_` made a `-`). It never overwrites a
+  file. A second card for the same contact makes a new mailbox; the old one still works until `sn contact add` is run, which uses the newest.
+- **`sn contact add <contact> <card> [--yes]`** reads the card; refuses if no card was made for that contact; shows the name they gave themselves,
+  their fingerprint, the safety number, and asks "Is the same number on both screens? (yes or no)". Only "yes" saves it; `--yes` skips the
+  question and the number is still shown. It refuses the user's own key, a key already kept under another name, and a key that can't be sealed to.
+- **`sn contacts`** lists the contacts with their fingerprints.
+- **`sn send --to <contact>… --on <folder> <file>…`** puts the files in one body, a CBOR array of `{name, data}` maps (the base name of the file
+  only), app `files`, with `reply` set to the mailbox given to that contact. It seals **one envelope for each recipient** (`to` names that
+  contact alone, so recipients don't learn of each other) and puts each in a bundle to that contact's mailbox, lifetime 30 days, dated by the day.
+  It says how many bundles went on the stick and how big each is. The first time, it says in words that a signature proves to the recipient who
+  sent it, and would to anyone they show it to (design §5.2 step 5), and records that it did.
+- **`sn take <folder> [--keep]`** reads the folder (`folder::take` at `FOLDER_CAP`). A bundle addressed to a mailbox the user gave out, or the group
+  endpoint, is opened with the user's key, all the contacts, the app `files` and the seen-set. On success the `id` is written to `seen` **first**,
+  then the files into a new `received/` folder, and the bundle is removed from the stick unless `--keep`. Every file name is cleaned: its base
+  name only (after the last `/` or `\`), no control or hiding characters, no `..`, no leading `.`, at most 255 bytes, and never over another file
+  (a second `a.txt` is `a (2).txt`). Bundles for other mailboxes are left and counted. A refusal is one sentence, the `Refused` text with the name
+  of the bundle's file, never any content, and that bundle is left on the stick; so is one whose lifetime has run out, which is refused by name.
+  A group-endpoint bundle that none of the user's keys opens is for someone else and counted as such. What the folder crate skipped is listed.
+  The exit status is 1 if any bundle meant for the user was refused.
+
+The seal crate opens against at most `MAX_KEYS` (8) contacts at a time, so `take` tries the contacts in groups of that many.
+
+### 6.3 Passphrases
+
+Typed on the terminal (`/dev/tty`) with echo off, or the first line of the file named by `--passphrase-file`, for scripts and the trial. Never an
+environment variable and never an argument. It is held in a zeroizing string, and no message of `sn` repeats it.
+
+### 6.4 The trial
+
+`scripts/trial.sh` (`just trial`, and a job in CI) runs Alice, Bob and Carol in three rootless Podman containers of `debian:stable-slim` with
+`--network none` and `sn` built on the host mounted read-only. Each has a folder of their own for `$SN_HOME`, and all share one folder as the
+stick. The cards cross by the shared folder, standing in for meeting. It checks that both sides are shown the same safety number, that two files
+come out byte for byte, that a reply goes back, that a bundle copied back onto the stick is refused as seen, and that a third person who traded
+no card takes nothing and leaves the bundles where they were. It exits non-zero at the first difference.
