@@ -2105,6 +2105,7 @@ dependencies = [
  "sha2 0.11.3",
  "sneakernet-bundle",
  "sneakernet-folder",
+ "sneakernet-qr",
  "sneakernet-seal",
  "tempfile",
  "zeroize",

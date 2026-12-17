@@ -12,6 +12,7 @@ pub mod card;
 pub mod commands;
 pub mod names;
 pub mod passphrase;
+pub mod qrcmd;
 pub mod store;
 pub mod time;
 
@@ -67,6 +68,9 @@ pub enum Command {
         /// Where to write the card (default: `<your name>-for-<contact>.sncard` here).
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Also write the card as QR codes and printable pages into this new or empty folder, as `sn qr write` does.
+        #[arg(long, value_name = "DIR")]
+        qr: Option<PathBuf>,
     },
     /// People you can send to and take from.
     Contact {
@@ -89,6 +93,11 @@ pub enum Command {
         /// Read the passphrase from the first line of this file, for scripts.
         #[arg(long)]
         passphrase_file: Option<PathBuf>,
+    },
+    /// A bundle or a contact card as QR codes and paper, for a camera, a screen or a printer.
+    Qr {
+        #[command(subcommand)]
+        what: QrCommand,
     },
     /// Take what is meant for you from a stick, into a new folder under your store.
     Take {
@@ -126,5 +135,33 @@ pub enum ContactCommand {
         /// Skip the question, for scripts. The safety number is still shown.
         #[arg(long)]
         yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum QrCommand {
+    /// Write a bundle (.bundle) or a contact card (.sncard) as pictures of QR codes, a PDF to print and the same words as text.
+    Write {
+        /// The bundle or card.
+        file: PathBuf,
+        /// A new or empty folder to write `frames/`, `pages.pdf` and `pages.txt` into.
+        dir: PathBuf,
+    },
+    /// Play a bundle or a card as QR codes in this terminal, for another machine's camera. Press Enter to stop.
+    Show {
+        /// The bundle or card.
+        file: PathBuf,
+    },
+    /// Read QR codes back from pictures (PNG files, or folders of them), or from typed words, and keep what they hold.
+    Read {
+        /// Read typed words (text files like pages.txt, or what you typed from a page) instead of pictures.
+        #[arg(long)]
+        typed: bool,
+        /// Pictures or folders of pictures, read in name order; with --typed, text files.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// For a bundle: the folder to put it in, ready for `sn take`. A card is saved in the current folder.
+        #[arg(long, value_name = "FOLDER")]
+        into: Option<PathBuf>,
     },
 }

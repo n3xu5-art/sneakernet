@@ -26,7 +26,7 @@ pub struct Context<'a> {
 
 impl Context<'_> {
     /// Says one line. A closed output is not a reason to stop what was asked.
-    fn say(&mut self, line: &str) {
+    pub(crate) fn say(&mut self, line: &str) {
         let _ = writeln!(self.out, "{line}");
         let _ = self.out.flush();
     }
@@ -39,7 +39,8 @@ const MOST_FILES: usize = 10_000;
 pub fn run(ctx: &mut Context<'_>, command: Command) -> Result<(), Refusal> {
     match command {
         Command::Id { what: IdCommand::New { name, passphrase_file } } => id_new(ctx, &name, passphrase_file.as_deref()),
-        Command::Card { contact, output } => make_card(ctx, &contact, output.as_deref()),
+        Command::Card { contact, output, qr } => make_card(ctx, &contact, output.as_deref(), qr.as_deref()),
+        Command::Qr { what } => crate::qrcmd::run(ctx, what),
         Command::Contact { what: ContactCommand::Add { contact, card, yes } } => contact_add(ctx, &contact, &card, yes),
         Command::Contacts => contacts(ctx),
         Command::Send { to, on, files, passphrase_file } => send(ctx, &to, &on, &files, passphrase_file.as_deref()),
@@ -117,9 +118,12 @@ fn id_new(ctx: &mut Context<'_>, name: &str, file: Option<&Path>) -> Result<(), 
     Ok(())
 }
 
-fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>) -> Result<(), Refusal> {
+fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>, qr: Option<&Path>) -> Result<(), Refusal> {
     check_contact_name(contact)?;
     let me = load_me(&ctx.store)?;
+    if let Some(dir) = qr {
+        crate::qrcmd::check_dir(dir)?;
+    }
     let path = match output {
         Some(path) => path.to_path_buf(),
         None => PathBuf::from(format!("{}-for-{contact}.sncard", crate::names::file_safe(&me.name))),
@@ -148,6 +152,9 @@ fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>) -> Res
         ));
     }
     ctx.say(&format!("When you have theirs: sn contact add {contact} <their card>"));
+    if let Some(dir) = qr {
+        crate::qrcmd::write_set(ctx, sneakernet_qr::Kind::Card, &card.encode(), dir)?;
+    }
     Ok(())
 }
 

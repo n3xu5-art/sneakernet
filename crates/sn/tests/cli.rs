@@ -577,3 +577,187 @@ fn a_key_that_cant_be_sealed_to_is_refused_in_the_seal_crates_words() {
     assert!(out.text.contains("Curve25519"), "{}", out.text);
     assert!(alice.ok(&["contacts"]).contains("no contacts"));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------------
+// `sn qr` (SN-2a): a bundle or a card as QR codes and paper, and back.
+
+fn pngs(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    v.sort();
+    v
+}
+
+/// Alice sends Bob a small file onto a stick; returns the stick's one bundle.
+fn small_bundle(world: &World, alice: &Person, text: &str) -> PathBuf {
+    let stick = world.root.join(format!("stick-{}", alice.work.read_dir().unwrap().count()));
+    let f = alice.work.join(format!("note-{}.txt", text.len()));
+    fs::write(&f, text).unwrap();
+    let sent = alice.send(&["bob"], &stick, &[&f]);
+    assert_eq!(sent.status, 0, "{}", sent.text);
+    bundles(&stick).remove(0)
+}
+
+#[test]
+fn a_bundle_goes_by_qr_pictures_and_comes_out_the_other_end() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    let bundle = small_bundle(&world, &alice, "some words that are made up for the test");
+    let set = world.root.join("set");
+    let written = alice.run(&["qr", "write", bundle.to_str().unwrap(), set.to_str().unwrap()], "");
+    assert_eq!(written.status, 0, "{}", written.text);
+    assert!(written.text.contains("frames") && written.text.contains("pages"), "{}", written.text);
+    let frames = pngs(&set.join("frames"));
+    assert!(frames.len() >= 2 && frames.len().is_multiple_of(2), "the pure parts and as many again: {}", frames.len());
+    assert_eq!(frames[0].file_name().unwrap(), "0001.png");
+    assert!(set.join("pages.pdf").metadata().unwrap().len() > 1000 && fs::read(set.join("pages.pdf")).unwrap().starts_with(b"%PDF-1.4"));
+    let words = fs::read_to_string(set.join("pages.txt")).unwrap();
+    assert!(words.starts_with("ur:sn-bundle/1-"), "{}", &words[..40.min(words.len())]);
+    // A folder with something in it is not written into.
+    let again = alice.run(&["qr", "write", bundle.to_str().unwrap(), set.to_str().unwrap()], "");
+    assert_eq!(again.status, 1);
+    assert!(again.text.contains("isn't empty"), "{}", again.text);
+
+    // Bob reads the pictures into a folder, and takes from it.
+    let drop = world.root.join("bobs-drop");
+    let read = bob.run(&["qr", "read", set.join("frames").to_str().unwrap(), "--into", drop.to_str().unwrap()], "");
+    assert_eq!(read.status, 0, "{}", read.text);
+    assert!(read.text.contains("sn take"), "it says what to do next: {}", read.text);
+    assert_eq!(bundles(&drop).len(), 1);
+    assert_eq!(fs::read(&bundles(&drop)[0]).unwrap(), fs::read(&bundle).unwrap(), "the bundle came out as it went in");
+    assert_eq!(bob.take(&drop, &[]).status, 0);
+    assert_eq!(bob.received().len(), 1);
+    // The same again puts nothing twice.
+    let twice = bob.run(&["qr", "read", set.join("frames").to_str().unwrap(), "--into", drop.to_str().unwrap()], "");
+    assert_eq!(twice.status, 0, "{}", twice.text);
+}
+
+#[test]
+fn a_bundle_goes_by_typed_words_too() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    let bundle = small_bundle(&world, &alice, "typed in by hand, in this made-up test");
+    let set = world.root.join("set");
+    assert_eq!(alice.run(&["qr", "write", bundle.to_str().unwrap(), set.to_str().unwrap()], "").status, 0);
+    // The words, in the wrong case with extra spaces, as someone typing might leave them.
+    let typed = world.root.join("typed.txt");
+    let sloppy = fs::read_to_string(set.join("pages.txt")).unwrap().to_uppercase().replace(' ', "  ");
+    fs::write(&typed, sloppy).unwrap();
+    let drop = world.root.join("bobs-drop");
+    let read = bob.run(&["qr", "read", "--typed", typed.to_str().unwrap(), "--into", drop.to_str().unwrap()], "");
+    assert_eq!(read.status, 0, "{}", read.text);
+    assert_eq!(fs::read(&bundles(&drop)[0]).unwrap(), fs::read(&bundle).unwrap());
+    assert_eq!(bob.take(&drop, &[]).status, 0);
+    assert_eq!(bob.received().len(), 1);
+
+    // One wrong word is refused by name.
+    let words = fs::read_to_string(set.join("pages.txt")).unwrap();
+    let mut tokens: Vec<&str> = words.split(' ').collect();
+    tokens[12] = "abcd";
+    fs::write(&typed, tokens.join(" ")).unwrap();
+    let bad = bob.run(&["qr", "read", "--typed", typed.to_str().unwrap(), "--into", world.root.join("elsewhere").to_str().unwrap()], "");
+    assert_eq!(bad.status, 1);
+    assert!(bad.text.contains("word 12, 'abcd', isn't a Bytewords word"), "{}", bad.text);
+    assert!(!world.root.join("elsewhere").exists());
+}
+
+#[test]
+fn part_of_a_message_says_how_far_along_and_exits_one() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    // A long enough note that a bundle takes several parts.
+    let bundle = small_bundle(&world, &alice, &"made up words for the test. ".repeat(80));
+    let set = world.root.join("set");
+    assert_eq!(alice.run(&["qr", "write", bundle.to_str().unwrap(), set.to_str().unwrap()], "").status, 0);
+    let frames = pngs(&set.join("frames"));
+    assert!(frames.len() >= 6, "{}", frames.len());
+    let part = world.root.join("part");
+    fs::create_dir_all(&part).unwrap();
+    fs::copy(&frames[0], part.join("0001.png")).unwrap();
+    let out = bob.run(&["qr", "read", part.to_str().unwrap(), "--into", world.root.join("drop").to_str().unwrap()], "");
+    assert_eq!(out.status, 1, "{}", out.text);
+    assert!(out.text.contains("Not enough yet") && out.text.contains("more parts are needed"), "{}", out.text);
+    assert!(!world.root.join("drop").exists(), "nothing was put anywhere");
+
+    // Two different messages are not mixed.
+    let other = small_bundle(&world, &alice, &"other made up words for the test. ".repeat(80));
+    let set2 = world.root.join("set2");
+    assert_eq!(alice.run(&["qr", "write", other.to_str().unwrap(), set2.to_str().unwrap()], "").status, 0);
+    fs::copy(pngs(&set2.join("frames"))[1].as_path(), part.join("0002.png")).unwrap();
+    let mixed = bob.run(&["qr", "read", part.to_str().unwrap(), "--into", world.root.join("drop").to_str().unwrap()], "");
+    assert_eq!(mixed.status, 1, "{}", mixed.text);
+    assert!(mixed.text.contains("different message"), "{}", mixed.text);
+    // And what isn't a picture is said, not trusted.
+    fs::write(part.join("0003.png"), b"not a picture").unwrap();
+    let junk = bob.run(&["qr", "read", part.join("0003.png").to_str().unwrap(), "--into", world.root.join("drop").to_str().unwrap()], "");
+    assert_eq!(junk.status, 1, "{}", junk.text);
+    assert!(junk.text.contains("couldn't be read as pictures"), "{}", junk.text);
+}
+
+#[test]
+fn a_bundle_too_big_for_codes_is_refused_with_a_sentence() {
+    let world = World::new();
+    let (alice, _bob) = pair(&world);
+    let stick = world.root.join("stick");
+    let big = alice.work.join("big.bin");
+    fs::write(&big, (0..70_000_u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+    assert_eq!(alice.send(&["bob"], &stick, &[&big]).status, 0);
+    let bundle = bundles(&stick).remove(0);
+    let out = alice.run(&["qr", "write", bundle.to_str().unwrap(), world.root.join("set").to_str().unwrap()], "");
+    assert_eq!(out.status, 1, "{}", out.text);
+    assert!(out.text.contains("too big") || out.text.contains("larger than this link allows"), "{}", out.text);
+    assert!(!world.root.join("set").exists());
+    // Neither a bundle nor a card by its name.
+    let note = alice.work.join("note.txt");
+    fs::write(&note, "x").unwrap();
+    let wrong = alice.run(&["qr", "write", note.to_str().unwrap(), world.root.join("set").to_str().unwrap()], "");
+    assert_eq!(wrong.status, 1);
+    assert!(wrong.text.contains("isn't a bundle or a contact card"), "{}", wrong.text);
+}
+
+#[test]
+fn a_card_goes_by_qr_and_is_added_as_a_contact() {
+    let world = World::new();
+    let (alice, bob) = (world.person("alice", PASS_A), world.person("bob", PASS_B));
+    alice.id_new();
+    bob.id_new();
+    // Alice makes her card for Bob, and writes it as codes as well.
+    let set = world.root.join("alices-card");
+    let made = alice.run(&["card", "bob", "--qr", set.to_str().unwrap()], "");
+    assert_eq!(made.status, 0, "{}", made.text);
+    assert!(alice.card_path("bob").exists(), "the card file is made as before");
+    assert!(pngs(&set.join("frames")).len() >= 2 && set.join("pages.pdf").exists() && set.join("pages.txt").exists());
+    assert!(fs::read_to_string(set.join("pages.txt")).unwrap().starts_with("ur:sn-card/"));
+    // A folder that can't be written is refused before the card is made.
+    let refused = alice.run(&["card", "carol", "--qr", set.to_str().unwrap()], "");
+    assert_eq!(refused.status, 1, "{}", refused.text);
+    assert!(!alice.card_path("carol").exists());
+
+    // Bob reads the codes into a card here, and adds Alice from it.
+    let theirs = bob.card("alice");
+    let read = bob.run(&["qr", "read", set.join("frames").to_str().unwrap()], "");
+    assert_eq!(read.status, 0, "{}", read.text);
+    let saved = bob.work.join("alice.sncard");
+    assert_eq!(fs::read(&saved).unwrap(), fs::read(alice.card_path("bob")).unwrap(), "the card came out as it went in");
+    assert!(read.text.contains("sn contact add"), "{}", read.text);
+    let added = bob.add("alice", &saved);
+    assert_eq!(added.status, 0, "{}", added.text);
+    // Reading it again never overwrites.
+    let again = bob.run(&["qr", "read", set.join("frames").to_str().unwrap()], "");
+    assert_eq!(again.status, 1);
+    assert!(again.text.contains("nothing is overwritten"), "{}", again.text);
+    // And Alice adds Bob from his plain file, so both ways still work.
+    assert_eq!(alice.add("bob", &theirs).status, 0);
+}
+
+#[test]
+fn show_says_what_to_do_plays_a_frame_and_stops_on_enter() {
+    let world = World::new();
+    let (alice, _bob) = pair(&world);
+    let bundle = small_bundle(&world, &alice, "shown in a terminal, made up for the test");
+    // Input that ends at once is the same as Enter: it plays the first frame and stops.
+    let out = alice.run(&["qr", "show", bundle.to_str().unwrap()], "\n");
+    assert_eq!(out.status, 0, "{}", out.text);
+    assert!(out.text.starts_with("Point the other machine's camera at this, or photograph it.\n"), "{}", out.text);
+    assert!(out.text.contains('\u{2588}') || out.text.contains('\u{2580}') || out.text.contains('\u{2584}'), "half blocks are drawn");
+    assert!(out.text.contains("Press Enter to stop") && out.text.trim_end().ends_with("Stopped."), "{}", out.text);
+}

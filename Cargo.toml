@@ -33,10 +33,10 @@ rand08 = { package = "rand", version = "0.8", default-features = false, features
 ciborium = "0.2.2"
 zeroize = "1"
 # The `sn` command line (SN-1c): clap for the arguments and etcetera for where the store lives, as n3xu5-rs and WebCraft do; rustix turns
-# echo off while a passphrase is typed (already in the tree through tempfile).
+# echo off while a passphrase is typed (already in the tree through tempfile), and `event` to wait for Enter while `sn qr show` plays.
 clap = { version = "4", features = ["derive"] }
 etcetera = "0.11"
-rustix = { version = "1", default-features = false, features = ["std", "termios"] }
+rustix = { version = "1", default-features = false, features = ["std", "termios", "event"] }
 tempfile = "3"
 # The QR and paper bearer (SN-2a): ur is Blockchain Commons' Uniform Resources (fountain codes and Bytewords); qrcode makes the codes and rqrr
 # reads them back; png writes and reads the images. Nothing else at run time: the PDF is written by hand.

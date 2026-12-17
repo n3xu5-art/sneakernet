@@ -20,6 +20,7 @@ path = "src/main.rs"
 sneakernet-bundle.workspace = true
 sneakernet-folder.workspace = true
 sneakernet-seal = { workspace = true, features = ["secret"] }
+sneakernet-qr.workspace = true
 ciborium.workspace = true
 clap.workspace = true
 etcetera.workspace = true
