@@ -221,6 +221,12 @@ impl Recipient {
         &self.fingerprint
     }
 
+    /// The key as a binary transferable public key (RFC 9580 §10.1), holding only what checked, which [`Recipients::parse_binary`] reads back.
+    /// `None` only if rPGP can't write it.
+    pub fn to_bytes(&self) -> Option<Vec<u8>> {
+        guard(|| self.key.to_bytes().ok()).flatten()
+    }
+
     /// The part to encrypt to at `now` and when that ends (`None`: never), or why there is none.
     fn part(&self, now: i64) -> Result<(Part<'_>, Option<i64>), Unusable> {
         if self.revoked {
@@ -403,8 +409,22 @@ impl Recipients {
             return Err(KeysFault::Secret);
         }
         let text = std::str::from_utf8(bytes).map_err(|_| KeysFault::NoKeys)?;
+        Self::from_blocks(blocks(text)?)
+    }
+
+    /// Reads one binary transferable public key (what [`Recipient::to_bytes`] writes), by the same rules as [`Recipients::parse`]: it and
+    /// every part of it must read, and a secret key is refused.
+    pub fn parse_binary(bytes: &[u8]) -> Result<Self, KeysFault> {
+        if guard(|| craft_openpgp::secret::holds_secret(bytes)).unwrap_or(true) {
+            return Err(KeysFault::Secret);
+        }
+        Self::from_blocks(vec![bytes.to_vec()])
+    }
+
+    /// The keys of blocks of binary key packets, 1 to [`MAX_KEYS`] in all.
+    fn from_blocks(blocks: Vec<Vec<u8>>) -> Result<Self, KeysFault> {
         let mut keys: Vec<Recipient> = Vec::new();
-        for block in blocks(text)? {
+        for block in blocks {
             // Both libraries leave out what they don't know (an Ed448 key, a Curve448 subkey) without saying so, so what is there is counted
             // from the packets' own headers, which neither has read.
             let tags = packet_tags(&block).ok_or(KeysFault::Unreadable)?;

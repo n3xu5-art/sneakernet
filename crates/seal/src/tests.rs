@@ -299,3 +299,29 @@ proptest::proptest! {
         proptest::prop_assert_eq!(names, ["one:", "two:"]);
     }
 }
+
+#[test]
+fn a_key_written_as_bytes_reads_back_as_the_same_key_and_a_secret_one_is_refused() {
+    let key = secret(31, KeyVersion::V4);
+    let armoured = public(&key);
+    let parsed = Recipients::parse(armoured.as_bytes()).unwrap();
+    let bytes = parsed.keys()[0].to_bytes().unwrap();
+    let again = Recipients::parse_binary(&bytes).unwrap();
+    assert_eq!(again.keys().len(), 1);
+    assert_eq!(again.keys()[0].fingerprint(), parsed.keys()[0].fingerprint());
+    assert_eq!(again.keys()[0].to_bytes().unwrap(), bytes);
+    // Two keys, one after the other, are two keys.
+    let other = Recipients::parse(public(&secret(32, KeyVersion::V4)).as_bytes()).unwrap().keys()[0].to_bytes().unwrap();
+    let both = Recipients::parse_binary(&[bytes.clone(), other].concat()).unwrap();
+    assert_eq!(both.keys().len(), 2);
+    // What is sealed to a key read back opens with the secret key.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let sealed = again.seal("hello", now).unwrap();
+    assert_eq!(open(&key, &sealed).as_deref(), Some("hello"));
+    // Nothing that isn't whole keys, and no secret key.
+    assert!(Recipients::parse_binary(&bytes[..bytes.len() - 3]).is_err());
+    assert!(Recipients::parse_binary(b"").is_err());
+    assert!(Recipients::parse_binary(&[bytes, vec![0]].concat()).is_err());
+    let secret_bytes = pgp::ser::Serialize::to_bytes(&key).unwrap();
+    assert_eq!(Recipients::parse_binary(&secret_bytes).unwrap_err(), KeysFault::Secret);
+}
