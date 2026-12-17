@@ -325,3 +325,19 @@ fn a_key_written_as_bytes_reads_back_as_the_same_key_and_a_secret_one_is_refused
     let secret_bytes = pgp::ser::Serialize::to_bytes(&key).unwrap();
     assert_eq!(Recipients::parse_binary(&secret_bytes).unwrap_err(), KeysFault::Secret);
 }
+
+#[test]
+#[cfg(feature = "secret")]
+fn contacts_hold_more_keys_than_a_letter_goes_to() {
+    let keys: Vec<Vec<u8>> = (40..40 + crate::MAX_KEYS as u64 + 1)
+        .map(|n| Recipients::parse(public(&secret(n, KeyVersion::V4)).as_bytes()).unwrap().keys()[0].to_bytes().unwrap())
+        .collect();
+    let all = keys.concat();
+    assert_eq!(Recipients::parse_binary(&all).unwrap_err(), KeysFault::TooMany);
+    let contacts = Recipients::parse_contacts(&all).unwrap();
+    assert_eq!(contacts.keys().len(), crate::MAX_KEYS + 1);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    // Not a set to seal to.
+    assert_eq!(crate::envelope::sealable(&contacts, now), Err(crate::envelope::SendFault::Recipients));
+    assert_eq!(crate::envelope::sealable(&Recipients::parse_binary(&keys[0]).unwrap(), now), Ok(()));
+}

@@ -1,6 +1,5 @@
 //! The commands. Each says what it did in plain sentences; none prints a passphrase, a key, a file's name or what a file holds.
 
-use std::collections::HashSet;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{BufRead, Write};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -9,7 +8,7 @@ use std::path::{Path, PathBuf};
 use ciborium::Value;
 use sneakernet_bundle::{Bundle, DEFAULT_LIFETIME, FOLDER_CAP, Mailbox};
 use sneakernet_folder as folder;
-use sneakernet_seal::envelope::{self, Header, Key, MAX_ENVELOPE, Opened, Refused};
+use sneakernet_seal::envelope::{self, Header, Key, MAX_ENVELOPE, Refused};
 use sneakernet_seal::{Recipients, secret};
 
 use crate::card::{Card, MAX_CARD, grouped, safety_number, unhex};
@@ -33,10 +32,6 @@ impl Context<'_> {
     }
 }
 
-/// The passphrase of a throwaway key made only to try sealing to a card's key: it protects nothing and is never kept.
-const TRIAL_PASSPHRASE: &str = "a throwaway passphrase for a key that lives for one trial";
-/// The most contacts one opening tries at once (the seal crate's limit on keys in one set).
-const GROUP: usize = sneakernet_seal::MAX_KEYS;
 /// The most files in one envelope that are read, and the most of one name that are told apart.
 const MOST_FILES: usize = 10_000;
 
@@ -156,13 +151,9 @@ fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>) -> Res
     Ok(())
 }
 
-/// Tries sealing to `key`, as `send` will, and says why it can't be done in the seal crate's own words.
-fn trial_seal(key: &Recipients, now: i64) -> Result<(), Refusal> {
-    let broken = || Refusal("The trial of that key couldn't be made.".to_owned());
-    let made = secret::make_key("trial", TRIAL_PASSPHRASE).map_err(|_| broken())?;
-    let sender = Key::unlock(&made.secret, TRIAL_PASSPHRASE).map_err(|_| broken())?;
-    let header = Header::new("files").ok_or_else(broken)?;
-    envelope::seal(b"", &header, &sender, key, now).map(drop).map_err(|e| Refusal(format!("That card's key can't be sent to. {e}")))
+/// Whether `send` could seal to `key`, said in the seal crate's own words if not.
+fn can_seal_to(key: &Recipients, now: i64) -> Result<(), Refusal> {
+    envelope::sealable(key, now).map_err(|e| Refusal(format!("That card's key can't be sent to. {e}")))
 }
 
 fn contact_add(ctx: &mut Context<'_>, contact: &str, card_path: &Path, yes: bool) -> Result<(), Refusal> {
@@ -187,7 +178,7 @@ fn contact_add(ctx: &mut Context<'_>, contact: &str, card_path: &Path, yes: bool
         return refuse(format!("That key is already your contact {}. One person is kept under one name.", same.name));
     }
     let keys = Recipients::parse_binary(&card.key).map_err(|f| Refusal(format!("That card's key {f}.")))?;
-    trial_seal(&keys, unix_now())?;
+    can_seal_to(&keys, unix_now())?;
 
     let theirs = unhex(&fingerprint).ok_or_else(|| Refusal("That card's key can't be read.".to_owned()))?;
     let number = safety_number((&me.fingerprint_bytes, &mine.to_string()), (&theirs, &card.mailbox.to_string()));
@@ -320,18 +311,6 @@ fn send(ctx: &mut Context<'_>, to: &[String], on: &Path, files: &[PathBuf], file
     Ok(())
 }
 
-/// Opens an envelope with `key`, trying the contacts in groups (the seal crate opens against at most so many keys at once). A signature no
-/// group knows is one nobody knows.
-fn open_any(bytes: &[u8], key: &Key, groups: &[Recipients], seen: &HashSet<[u8; 16]>, now: i64) -> Result<Opened, Refused> {
-    for group in groups {
-        match envelope::open(bytes, std::slice::from_ref(key), group, &["files"], &|id| seen.contains(id), now) {
-            Err(Refused::UnknownSigner) => {}
-            other => return other,
-        }
-    }
-    Err(Refused::UnknownSigner)
-}
-
 /// Makes the next free `received/<date>-<contact>-<n>` folder.
 fn new_received(store: &Store, contact: &str, now: i64) -> Result<PathBuf, Refusal> {
     let parent = store.ensure_dir("received")?;
@@ -386,13 +365,12 @@ fn take(ctx: &mut Context<'_>, from: &Path, keep: bool, file: Option<&Path>) -> 
     if !for_me.is_empty() {
         let key = unlock(&ctx.store, file)?;
         let all = ctx.store.contacts()?;
-        let groups: Vec<Recipients> = all
-            .chunks(GROUP)
-            .map(|chunk| {
-                let joined: Vec<u8> = chunk.iter().flat_map(|c| c.card.key.iter().copied()).collect();
-                Recipients::parse_binary(&joined).map_err(|f| Refusal(format!("Your contacts' keys can't be read together: they {f}.")))
-            })
-            .collect::<Result<_, _>>()?;
+        let contacts = if all.is_empty() {
+            None
+        } else {
+            let joined: Vec<u8> = all.iter().flat_map(|c| c.card.key.iter().copied()).collect();
+            Some(Recipients::parse_contacts(&joined).map_err(|f| Refusal(format!("Your contacts' keys can't be read together: they {f}.")))?)
+        };
         let mut seen = ctx.store.seen()?;
         let now = unix_now();
         for (path, bundle) in for_me {
@@ -406,7 +384,7 @@ fn take(ctx: &mut Context<'_>, from: &Path, keep: bool, file: Option<&Path>) -> 
                     continue;
                 }
             }
-            if groups.is_empty() {
+            let Some(contacts) = &contacts else {
                 if blind {
                     left += 1;
                 } else {
@@ -414,8 +392,8 @@ fn take(ctx: &mut Context<'_>, from: &Path, keep: bool, file: Option<&Path>) -> 
                     ctx.say(&format!("{name}: refused. {} You have no contacts yet. It was left on the stick.", Refused::UnknownSigner));
                 }
                 continue;
-            }
-            let opened = match open_any(bundle.payload(), &key, &groups, &seen, now) {
+            };
+            let opened = match envelope::open(bundle.payload(), std::slice::from_ref(&key), contacts, &["files"], &|id| seen.contains(id), now) {
                 Ok(opened) => opened,
                 // A blind bundle that doesn't open for you was for someone else, which is what a shared drop is.
                 Err(Refused::NotForYou) if blind => {

@@ -33,6 +33,11 @@ use rand08::rngs::OsRng;
 
 /// The most keys a file may hold.
 pub const MAX_KEYS: usize = 8;
+
+/// The most keys in a set of contacts a letter is checked against ([`Recipients::parse_contacts`]): a person's address book, not a letter's
+/// recipients, so larger than [`MAX_KEYS`] (found in reviewing SN-1c: opening against contacts eight at a time let one contact's false
+/// claim, in an earlier eight, get another's letter refused).
+pub const MAX_CONTACTS: usize = 1024;
 /// The sizes a text is padded to before it is sealed, in bytes; the last is the largest that is sealed.
 pub const STEPS: [usize; 7] = [1 << 10, 1 << 11, 1 << 12, 1 << 13, 1 << 14, 1 << 15, 1 << 16];
 /// The fewest bits of an RSA key that is encrypted to (RFC 9580 §12.4).
@@ -52,6 +57,8 @@ pub enum KeysFault {
     /// It holds something besides whole public keys, or a key some part of which isn't known here or doesn't belong to it.
     Unreadable,
     TooMany,
+    /// More than [`MAX_CONTACTS`] keys in a set of contacts.
+    TooManyContacts,
     /// The same key twice.
     Twice,
 }
@@ -68,6 +75,7 @@ impl fmt::Display for KeysFault {
                  Nothing in it was left out quietly: mend it, or take that key away",
             ),
             KeysFault::TooMany => write!(f, "holds more than {MAX_KEYS} keys"),
+            KeysFault::TooManyContacts => write!(f, "holds more than {MAX_CONTACTS} contacts' keys"),
             KeysFault::Twice => f.write_str("holds one key twice"),
         }
     }
@@ -409,20 +417,29 @@ impl Recipients {
             return Err(KeysFault::Secret);
         }
         let text = std::str::from_utf8(bytes).map_err(|_| KeysFault::NoKeys)?;
-        Self::from_blocks(blocks(text)?)
+        Self::from_blocks(blocks(text)?, MAX_KEYS, KeysFault::TooMany)
     }
 
-    /// Reads one binary transferable public key (what [`Recipient::to_bytes`] writes), by the same rules as [`Recipients::parse`]: it and
-    /// every part of it must read, and a secret key is refused.
+    /// Reads binary transferable public keys, one after another (what [`Recipient::to_bytes`] writes), 1 to [`MAX_KEYS`], by the same rules
+    /// as [`Recipients::parse`]: each and every part of each must read, and a secret key is refused.
     pub fn parse_binary(bytes: &[u8]) -> Result<Self, KeysFault> {
         if guard(|| craft_openpgp::secret::holds_secret(bytes)).unwrap_or(true) {
             return Err(KeysFault::Secret);
         }
-        Self::from_blocks(vec![bytes.to_vec()])
+        Self::from_blocks(vec![bytes.to_vec()], MAX_KEYS, KeysFault::TooMany)
     }
 
-    /// The keys of blocks of binary key packets, 1 to [`MAX_KEYS`] in all.
-    fn from_blocks(blocks: Vec<Vec<u8>>) -> Result<Self, KeysFault> {
+    /// Reads a set of contacts as [`Recipients::parse_binary`] does, but up to [`MAX_CONTACTS`]: what [`envelope::open`] checks a signature
+    /// against. Not for sealing to: [`envelope::seal`] takes at most [`MAX_KEYS`].
+    pub fn parse_contacts(bytes: &[u8]) -> Result<Self, KeysFault> {
+        if guard(|| craft_openpgp::secret::holds_secret(bytes)).unwrap_or(true) {
+            return Err(KeysFault::Secret);
+        }
+        Self::from_blocks(vec![bytes.to_vec()], MAX_CONTACTS, KeysFault::TooManyContacts)
+    }
+
+    /// The keys of blocks of binary key packets, 1 to `cap` in all.
+    fn from_blocks(blocks: Vec<Vec<u8>>, cap: usize, too_many: KeysFault) -> Result<Self, KeysFault> {
         let mut keys: Vec<Recipient> = Vec::new();
         for block in blocks {
             // Both libraries leave out what they don't know (an Ed448 key, a Curve448 subkey) without saying so, so what is there is counted
@@ -432,8 +449,8 @@ impl Recipients {
                 return Err(KeysFault::Secret);
             }
             let there = |tag: u8| tags.iter().filter(|t| **t == tag).count();
-            if keys.len().saturating_add(there(PUBLIC_KEY)) > MAX_KEYS {
-                return Err(KeysFault::TooMany);
+            if keys.len().saturating_add(there(PUBLIC_KEY)) > cap {
+                return Err(too_many);
             }
             let read = PublicKey::parse(&block).map_err(|_| KeysFault::Unreadable)?;
             let read = read.iter().map(Recipient::of).collect::<Option<Vec<_>>>().ok_or(KeysFault::Unreadable)?;

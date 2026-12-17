@@ -215,15 +215,7 @@ pub fn seal(body: &[u8], header: &Header, from: &Key, to: &Recipients, now: i64)
     }
     let mut parts: Vec<Target<'_>> = Vec::with_capacity(MAX_TO);
     for key in &keys {
-        let (part, _) = key.part(now).map_err(|why| SendFault::Unusable { fingerprint: key.fingerprint.clone(), why })?;
-        let target = match part {
-            Part::Subkey(sub) => Target::Sub(&sub.key),
-            Part::Primary => Target::Primary(&key.key.primary_key),
-        };
-        if !target.curve25519() {
-            return Err(SendFault::KeyKind { fingerprint: key.fingerprint.clone() });
-        }
-        parts.push(target);
+        parts.push(target(key, now)?);
     }
     // The packets nobody holds: throwaway keys of the same kind, so every packet looks alike and there are always MAX_TO.
     while parts.len() < MAX_TO {
@@ -304,6 +296,28 @@ const CHUNKS: [u32; 4] = [pgp::composed::DEFAULT_PARTIAL_CHUNK_SIZE, 512, 2048, 
 
 /// How far either side of where stepping landed every pad is tried.
 const NEAR: usize = 32;
+
+/// Whether [`seal`] could seal to every key in `to` at `now`, without sealing anything: the same refusals, in the same words, for a
+/// program that wants to say so before a person relies on a key (found in reviewing SN-1c, which made a throwaway key to find out).
+pub fn sealable(to: &Recipients, now: i64) -> Result<(), SendFault> {
+    if to.keys().is_empty() || to.keys().len() > crate::MAX_KEYS {
+        return Err(SendFault::Recipients);
+    }
+    to.keys().iter().try_for_each(|key| target(key, now).map(drop))
+}
+
+/// The part of `key` a session-key packet is made to at `now`, if it is usable and of the one kind.
+fn target(key: &Recipient, now: i64) -> Result<Target<'_>, SendFault> {
+    let (part, _) = key.part(now).map_err(|why| SendFault::Unusable { fingerprint: key.fingerprint.clone(), why })?;
+    let target = match part {
+        Part::Subkey(sub) => Target::Sub(&sub.key),
+        Part::Primary => Target::Primary(&key.key.primary_key),
+    };
+    if !target.curve25519() {
+        return Err(SendFault::KeyKind { fingerprint: key.fingerprint.clone() });
+    }
+    Ok(target)
+}
 
 /// What one session-key packet is made to.
 enum Target<'a> {

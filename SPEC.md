@@ -361,7 +361,9 @@ refusal, and 2 on a mistake in the arguments. A key is never shown without "Not 
   A group-endpoint bundle that none of the user's keys opens is for someone else and counted as such. What the folder crate skipped is listed.
   The exit status is 1 if any bundle meant for the user was refused.
 
-The seal crate opens against at most `MAX_KEYS` (8) contacts at a time, so `take` tries the contacts in groups of that many.
+`take` opens against all the contacts at once (`Recipients::parse_contacts`, up to `MAX_CONTACTS`, 1024). Opening against them eight at a
+time, as first built, let one contact's false claim to another's key, in an earlier eight, get that person's letters refused. `contact add`
+asks the seal crate whether the key can be sealed to (`envelope::sealable`), in its own words, without sealing anything.
 
 ### 6.3 Passphrases
 
