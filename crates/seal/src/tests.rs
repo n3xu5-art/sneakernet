@@ -54,7 +54,7 @@ fn standing(bytes: &[u8], now: i64) -> Result<Option<i64>, Unusable> {
 fn any_one_of_the_keys_opens_what_was_sealed_and_no_other_does() {
     let keys = [secret(1, KeyVersion::V4), secret(2, KeyVersion::V4), secret(3, KeyVersion::V6)];
     let file: String = keys.iter().map(public).collect();
-    let now = chrono::Utc::now().timestamp() + 60;
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))) + 60;
     let text = layout([("message", Some("Über den Bericht.\nSeite 2"))]).unwrap();
     let sealed = Recipients::parse(file.as_bytes()).unwrap().seal(&text, now).unwrap();
     assert!(sealed.starts_with("-----BEGIN PGP MESSAGE-----\n") && !sealed.contains("Bericht"));
@@ -70,7 +70,7 @@ fn any_one_of_the_keys_opens_what_was_sealed_and_no_other_does() {
 #[test]
 fn a_changed_message_doesnt_open() {
     let key = secret(1, KeyVersion::V4);
-    let now = chrono::Utc::now().timestamp() + 60;
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))) + 60;
     let sealed = Recipients::parse(public(&key).as_bytes()).unwrap().seal(&layout([("m", Some("text"))]).unwrap(), now).unwrap();
     let lines: Vec<&str> = sealed.lines().collect();
     for at in [lines.len() / 2, lines.len() - 4] {
@@ -178,7 +178,7 @@ fn a_value_cant_pass_for_another_field_or_hide_what_is_shown() {
 fn the_length_says_only_which_step_a_text_is_in() {
     let key = secret(1, KeyVersion::V4);
     let keys = Recipients::parse(public(&key).as_bytes()).unwrap();
-    let now = chrono::Utc::now().timestamp() + 60;
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))) + 60;
     let sealed = |n: usize, contact: Option<&str>| {
         let text = layout([("message", Some("x".repeat(n).as_str())), ("contact", contact)]).unwrap();
         assert!(STEPS.contains(&text.len()), "{}", text.len());

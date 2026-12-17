@@ -1,4 +1,4 @@
-# Sneakernet bundle and folder: specification (SN-1a)
+# Sneakernet bundle, folder and envelope: specification (SN-1a, SN-1b)
 
 This is what `sneakernet-bundle` and `sneakernet-folder` build and read today. The reasons are in n3xu5's
 `docs/design/SNEAKERNET.md` (§3, §4.1). Where this text and the code disagree, the tests in `crates/*/tests` say which is right, and one
@@ -186,3 +186,72 @@ program that opens them skips any that have been changed.
 To open what is meant for you, run the Sneakernet program, `sn`, on your own computer and tell it to open this folder.
 To leave something for someone, tell `sn` to send to this folder. You don't need an internet connection for either.
 ```
+
+## 4. The envelope
+
+A bundle's payload is one **envelope**: a binary OpenPGP message (RFC 9580). `sneakernet-seal` with its `secret` feature writes and
+reads it (`envelope::seal`, `envelope::open`). The why is n3xu5-rs `docs/design/SNEAKERNET.md` §5.2.
+
+### 4.1 Layout
+
+```
+PKESK v3, key ID 0 (wildcard)     one for each recipient, and one for the sender's own key
+PKESK v3, key ID 0 (wildcard)     ...
+SEIPD v1, AES-256                 integrity-protected (MDC)
+  One-Pass Signature              the sender's primary key, SHA-256, binary
+  Literal Data                    no file name, no date; the inner part
+  Signature
+```
+
+Nothing is compressed. Version 1 integrity protection and version 4 keys are what GnuPG 2.4 reads; version 2 (AEAD) follows the watch
+list (design §6).
+
+### 4.2 The inner part
+
+One CBOR map with text keys, in this order, and nothing after it:
+
+| Key | Type | Rule |
+|---|---|---|
+| `v` | unsigned | `1` |
+| `app` | text | What it is for: 1 to 64 characters, a lowercase letter, then lowercase letters, digits, `.` and `-` |
+| `id` | bytes (16) | Random; the reader's seen-set refuses it a second time |
+| `to` | array of bytes (20 or 32) | The fingerprint of every key it was sealed to, the sender's own among them; 1 to 9 |
+| `reply` | text, optional | A mailbox to reply to: 1 to 64 printable ASCII characters |
+| `re` | bytes (16), optional | The `id` this answers |
+| `body` | bytes | What it carries |
+| `pad` | bytes, optional | Zeros; written by `seal`, may be absent from what other programs write |
+
+A reader refuses a map with any other key, a key twice, a value of another type or outside its rule, or anything after the map.
+
+### 4.3 Padding
+
+`pad` is sized so that the **whole message** is exactly one of these many bytes: 1, 2, 4, 8, 16, 32, 64, 128, 256 and 512 KiB, 1 MiB,
+then each MiB from 2 to 15. The size then says little about the body and nothing about how many keys it was sealed to (unless they push
+it over a step). The largest is 15 MiB, so its bundle fits a folder's 16 MiB. A radio carries envelopes of 32 KiB or less.
+
+### 4.4 Opening
+
+In order, and the first that fails is the answer:
+
+| Check | Refused as |
+|---|---|
+| No larger than 15 MiB | `TooBig` |
+| One of the reader's keys opens it (each key is tried against every session key) | `NotForYou` |
+| It reads whole, its integrity check passes, and what it says once opened is at most 16 MiB | `Damaged` (or `TooBig`) |
+| Exactly one signature, binary or text, with a creation time | `NotSigned` |
+| A contact's primary key, or a signing subkey of theirs, made it | `UnknownSigner` |
+| That key wasn't revoked, and was valid when it signed | `SignerUnusable` |
+| The inner part follows §4.2 | `BadInner` |
+| `to` names the key that opened it | `NotAddressedToYou` |
+| Its `id` hasn't been seen | `Seen` |
+| Its `app` is one the reader knows | `UnknownApp` |
+
+What GnuPG writes with `gpg --throw-keyids --sign --encrypt` (compressed, as it does) opens, and GnuPG opens what `seal` writes and finds
+the signature good. The test `gnupg_reads_envelopes_and_envelopes_read_gnupg` runs both, and a key GnuPG made and then revoked, on every
+check.
+
+### 4.5 Keys
+
+`secret::make_key` makes version 4 keys: Ed25519 to certify and sign, a Curve25519 subkey to encrypt to, each part protected with the
+passphrase (AES-256, iterated and salted SHA-256). Keys GnuPG makes or exports work too. **Not post-quantum** (design §6): the opt-in
+post-quantum keys are queue row 78.

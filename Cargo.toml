@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bundle", "crates/folder"]
+members = ["crates/bundle", "crates/folder", "crates/seal"]
 # The fuzz crate needs nightly and cargo-fuzz; it builds on its own.
 exclude = ["fuzz"]
 
@@ -21,6 +21,15 @@ libc = "0.2"
 thiserror = "2"
 proptest = "1"
 sneakernet-bundle = { version = "0.1.0", path = "crates/bundle" }
+sneakernet-seal = { version = "0.1.0", path = "crates/seal" }
+# OpenPGP (SNEAKERNET section 5): craft-libs' craft-openpgp reads keys and checks their signatures; rPGP, at the
+# version it pins, encrypts, signs and opens. rand 0.8 is the generation of random-number traits rPGP 0.21 takes.
+craft-openpgp = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "7c069a8923d898fd93fb634325beee6f5e92a6f4" }
+pgp = { version = "=0.21.0", default-features = false }
+rand08 = { package = "rand", version = "0.8", default-features = false, features = ["std", "std_rng"] }
+# The envelope's inner header (SNEAKERNET section 5.2): the one CBOR crate of the lineup (section 3.4).
+ciborium = "0.2.2"
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

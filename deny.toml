@@ -10,6 +10,16 @@ ignore = [
     # humantime, which bp7 uses to print dates (`dtntime`), is unmaintained because chrono is. Nothing here prints a date with it, and it
     # parses nothing from a stranger. The real fix is upstream's (bp7 could print RFC 3339 itself); to raise with dtn7/bp7-rs after the
     # ciborium change. Remove this line when bp7 drops it.
+    # The next three come with rPGP 0.21, as in n3xu5-rs's deny.toml, where they were first weighed (2026-11).
+    # crypto-bigint 0.5 timing variability, under rPGP's NIST, secp256k1 and X448 curves. Keys made here are Ed25519 and Curve25519
+    # (curve25519-dalek), which never touch it. A GnuPG key on a NIST curve would; the fix needs rPGP on elliptic-curve 0.14.
+    { id = "RUSTSEC-2026-0387", reason = "rPGP 0.21 transitive; keys made here are curve25519; no upstream fix in rPGP yet" },
+    # curve25519-dalek 4.1.3's AVX-512 backend can miscompute; it exists only on a nightly compiler, and the gate builds on stable with
+    # no backend cfg. The fuzz job's nightly build doesn't select it either. The fix is curve25519-dalek 5.1, which rPGP 0.21 can't take.
+    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, nightly-only in 4.1.3, never selected; needs rPGP on curve25519-dalek 5.1" },
+    # RSA "Marvin": recovering a key by timing many decryptions an attacker can ask for. Envelopes are opened by hand, on a person's own
+    # machine, one at a time, and nothing answers a stranger with whether one opened; keys made here aren't RSA (only one a person brings is).
+    { id = "RUSTSEC-2023-0071", reason = "no decryption oracle: envelopes are opened locally by a person; keys made here aren't RSA" },
     { id = "RUSTSEC-2026-0542", reason = "bp7's date printing only; no input from outside reaches it; fix belongs upstream" },
 ]
 
@@ -44,4 +54,8 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # bp7 comes from the n3xu5-art fork until dtn7/bp7-rs#22 is released (Cargo.toml).
-allow-git = ["https://github.com/n3xu5-art/bp7-rs"]
+allow-git = [
+    "https://github.com/n3xu5-art/bp7-rs",
+    # craft-openpgp, at the revision WebCraft pins (SNEAKERNET section 7).
+    "https://github.com/storytold/craft-libs",
+]

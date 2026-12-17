@@ -4,7 +4,9 @@ default: check
 check:
     cargo fmt --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo test --workspace
+    cargo clippy --workspace --all-targets --all-features -- -D warnings
+    # Every feature, so the envelope and its GnuPG trial run (`secret`).
+    cargo test --workspace --all-features
     cargo deny check
     scripts/no-network.sh
 

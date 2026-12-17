@@ -1,21 +1,27 @@
 [package]
-name = "webcraft-seal"
-description = "Sealing: encrypting a text to OpenPGP public keys and judging a file of them (docs/design.md section 27). It encrypts and never decrypts; written to move to craft-libs beside craft-openpgp."
+name = "sneakernet-seal"
+description = "Sealing for Sneakernet and WebCraft: encrypting to OpenPGP public keys and judging a file of them; with the `secret` feature, secret keys and the envelope (SNEAKERNET section 5). Moved from WebCraft; meant for craft-libs beside craft-openpgp."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Secret keys, signing, opening, and the envelope. A server that only seals never turns this on.
+secret = ["dep:ciborium", "dep:zeroize"]
+
 [dependencies]
 # craft-openpgp reads the keys and checks their signatures; rPGP, at the version it pins, encrypts (see the workspace `Cargo.toml`).
 craft-openpgp = { workspace = true }
 pgp = { workspace = true }
 rand08 = { workspace = true }
+ciborium = { workspace = true, optional = true }
+# Already in the tree through rPGP: the passphrase a `Key` holds is wiped when it goes.
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-chrono = { workspace = true, features = ["now"] }
 
 [lints]
 workspace = true
