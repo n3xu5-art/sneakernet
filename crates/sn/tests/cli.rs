@@ -111,6 +111,16 @@ impl Person {
         self.run(&args, "")
     }
 
+    fn send_drop(&self, to: &[&str], stick: &Path, files: &[&Path]) -> Out {
+        let mut args = vec!["send", "--drop"];
+        for t in to {
+            args.extend(["--to", t]);
+        }
+        args.extend(["--on", stick.to_str().unwrap(), "--passphrase-file", self.pass()]);
+        args.extend(files.iter().map(|f| f.to_str().unwrap()));
+        self.run(&args, "")
+    }
+
     fn take(&self, stick: &Path, extra: &[&str]) -> Out {
         let mut args = vec!["take", stick.to_str().unwrap(), "--passphrase-file", self.pass()];
         args.extend(extra);
@@ -254,6 +264,147 @@ fn a_copy_put_back_is_refused_as_seen_and_a_stranger_gets_nothing() {
     assert!(c.text.contains("for other people"), "{}", c.text);
     assert!(carol.received().is_empty());
     assert!(path.exists());
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn a_drop_bundle_is_blind_and_only_its_person_opens_it() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    let stick = world.root.join("stick");
+    let f = alice.work.join("note.txt");
+    fs::write(&f, "left in a drop for one person").unwrap();
+
+    let sent = alice.send_drop(&["bob"], &stick, &[&f]);
+    assert_eq!(sent.status, 0, "{}", sent.text);
+    assert!(sent.text.contains("Put 1 bundle on the stick"), "{}", sent.text);
+    assert!(sent.text.contains("shared drop") && sent.text.contains("only the person"), "{}", sent.text);
+    assert!(!sent.text.contains("bob"), "the contact's name is not said: {}", sent.text);
+    let path = bundles(&stick).remove(0);
+    let bytes = fs::read(&path).unwrap();
+    let bundle = Bundle::decode(&bytes, 1 << 20).unwrap();
+    assert!(bundle.destination().is_blind(), "its destination is the shared drop");
+
+    // Bob's mailbox, which a mailbox bundle for him would carry, is nowhere in the file.
+    let mailboxes = fs::read_to_string(bob.home.join("mailboxes")).unwrap();
+    let theirs: Mailbox = mailboxes.split_whitespace().next().unwrap().parse().unwrap();
+    assert!(!contains(&bytes, theirs.to_string().as_bytes()), "the mailbox in words is on the stick");
+    assert!(!contains(&bytes, theirs.to_string().trim_start_matches("dtn://sn/").as_bytes()), "the mailbox's letters are on the stick");
+
+    let taken = bob.take(&stick, &[]);
+    assert_eq!(taken.status, 0, "{}", taken.text);
+    assert_eq!(bob.received(), vec![("note.txt".to_owned(), fs::read(&f).unwrap())]);
+    assert!(bundles(&stick).is_empty(), "what was taken left the stick");
+}
+
+#[test]
+fn others_pass_over_a_drop_bundle_with_exit_0_and_it_stays() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    let stick = world.root.join("stick");
+    let f = alice.work.join("note.txt");
+    fs::write(&f, "not for carol").unwrap();
+    assert_eq!(alice.send_drop(&["bob"], &stick, &[&f]).status, 0);
+    let path = bundles(&stick).remove(0);
+
+    // Carol with no contacts.
+    let carol = world.person("carol", PASS_C);
+    carol.id_new();
+    let c = carol.take(&stick, &[]);
+    assert_eq!(c.status, 0, "{}", c.text);
+    assert!(c.text.contains("for other people") && !c.text.contains("refused"), "{}", c.text);
+    assert!(carol.received().is_empty() && path.exists());
+
+    // Carol with Alice as a contact.
+    let (ac, ca) = (alice.card("carol"), carol.card("alice"));
+    assert_eq!(alice.add("carol", &ca).status, 0);
+    assert_eq!(carol.add("alice", &ac).status, 0);
+    let c = carol.take(&stick, &[]);
+    assert_eq!(c.status, 0, "{}", c.text);
+    assert!(c.text.contains("for other people") && !c.text.contains("refused"), "{}", c.text);
+    assert!(carol.received().is_empty() && path.exists());
+
+    // Bob can still take it.
+    assert_eq!(bob.take(&stick, &[]).status, 0);
+    assert_eq!(bob.received().len(), 1);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_drop_to_two_people_makes_two_bundles_each_opened_by_its_own_person() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    let carol = world.person("carol", PASS_C);
+    carol.id_new();
+    let (ac, ca) = (alice.card("carol"), carol.card("alice"));
+    assert_eq!(alice.add("carol", &ca).status, 0);
+    assert_eq!(carol.add("alice", &ac).status, 0);
+    let stick = world.root.join("stick");
+    let f = alice.work.join("x.txt");
+    fs::write(&f, "for two").unwrap();
+    let sent = alice.send_drop(&["bob", "carol"], &stick, &[&f]);
+    assert_eq!(sent.status, 0, "{}", sent.text);
+    assert!(sent.text.contains("Put 2 bundles"), "{}", sent.text);
+    for p in bundles(&stick) {
+        assert!(Bundle::decode(&fs::read(p).unwrap(), 1 << 20).unwrap().destination().is_blind());
+    }
+    let b = bob.take(&stick, &[]);
+    assert_eq!(b.status, 0, "{}", b.text);
+    assert!(b.text.contains("1 bundle for other people was left on the stick"), "{}", b.text);
+    assert_eq!(bob.received().len(), 1);
+    assert_eq!(bundles(&stick).len(), 1, "only Bob's own was removed");
+    let c = carol.take(&stick, &[]);
+    assert_eq!(c.status, 0, "{}", c.text);
+    assert_eq!(carol.received().len(), 1);
+    assert!(bundles(&stick).is_empty());
+}
+
+#[test]
+fn a_copy_of_a_drop_bundle_is_refused_as_seen() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    let stick = world.root.join("stick");
+    let f = alice.work.join("x.txt");
+    fs::write(&f, "once").unwrap();
+    assert_eq!(alice.send_drop(&["bob"], &stick, &[&f]).status, 0);
+    let path = bundles(&stick).remove(0);
+    let copy = fs::read(&path).unwrap();
+    assert_eq!(bob.take(&stick, &[]).status, 0);
+    fs::write(&path, &copy).unwrap();
+    let second = bob.take(&stick, &[]);
+    assert_eq!(second.status, 1, "{}", second.text);
+    assert!(second.text.contains("opened this one before"), "{}", second.text);
+    assert_eq!(bob.received().len(), 1, "nothing was taken twice");
+    assert!(path.exists(), "a refused bundle stays");
+}
+
+#[test]
+fn a_drop_bundle_that_opens_from_someone_who_isnt_a_contact_is_refused() {
+    let world = World::new();
+    let (alice, bob) = (world.person("alice", PASS_A), world.person("bob", PASS_B));
+    let carol = world.person("carol", PASS_C);
+    for p in [&alice, &bob, &carol] {
+        p.id_new();
+    }
+    // Alice knows Bob, but Bob knows only Carol.
+    alice.card("bob");
+    let for_alice = bob.card("alice");
+    assert_eq!(alice.add("bob", &for_alice).status, 0);
+    bob.card("carol");
+    let for_bob = carol.card("bob");
+    assert_eq!(bob.add("carol", &for_bob).status, 0);
+    let stick = world.root.join("stick");
+    let f = alice.work.join("x.txt");
+    fs::write(&f, "from a stranger").unwrap();
+    assert_eq!(alice.send_drop(&["bob"], &stick, &[&f]).status, 0);
+    let taken = bob.take(&stick, &[]);
+    assert_eq!(taken.status, 1, "{}", taken.text);
+    assert!(taken.text.contains("refused"), "{}", taken.text);
+    assert!(bob.received().is_empty());
+    assert_eq!(bundles(&stick).len(), 1, "a refused bundle stays");
 }
 
 #[test]

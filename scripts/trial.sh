@@ -126,4 +126,23 @@ grep -q "for other people" <<<"$OUT" || die "Carol was not told the bundles were
 [ ! -d "$WORK/carol-home/received" ] || [ -z "$(find "$WORK/carol-home/received" -type f)" ] || die "Carol received a file."
 [ "$(ls "$STICK/bundles" | wc -l)" -eq "$BEFORE" ] || die "Carol's take changed what is on the stick."
 
-say "The trial passed: two people with nothing but a stick sent, took, replied, refused a copy, and left a stranger with nothing."
+say "Step 9: Alice leaves Bob a blind bundle for the shared drop, which says nothing on the stick of whom it is for; Carol passes over it and Bob takes it."
+printf 'Left in the drop, for Bob alone.\n' >"$WORK/alice-work/drop.txt"
+rm -f "$STICK"/bundles/*.bundle
+expect_ok alice send --drop --to bob --on /stick --passphrase-file /pass/pass drop.txt
+grep -q "shared drop" <<<"$OUT" || die "Alice was not told the bundle was addressed to the shared drop: $OUT"
+[ "$(ls "$STICK/bundles" | wc -l)" -eq 1 ] || die "the drop bundle is not the one bundle on the stick."
+BOB_MAILBOX="$(awk 'NR==1 {print $1}' "$WORK/bob-home/mailboxes")"
+[ -n "$BOB_MAILBOX" ] || die "Bob has no mailbox on record."
+if grep -qF -- "${BOB_MAILBOX#dtn://sn/}" "$STICK"/bundles/*.bundle; then die "Bob's mailbox is written in the drop bundle."; fi
+expect_ok carol take /stick --passphrase-file /pass/pass
+grep -q "for other people" <<<"$OUT" || die "Carol was not told the drop bundle was for other people: $OUT"
+grep -q "refused" <<<"$OUT" && die "Carol was refused a bundle that was not hers: $OUT"
+[ "$(ls "$STICK/bundles" | wc -l)" -eq 1 ] || die "Carol's take changed what is on the stick."
+expect_ok bob take /stick --passphrase-file /pass/pass
+DROPPED="$(find "$WORK/bob-home/received" -type f -name drop.txt | head -n1)"
+[ -n "$DROPPED" ] || die "Bob received no drop.txt."
+cmp "$DROPPED" "$WORK/alice-work/drop.txt" || die "drop.txt came out different."
+if ls "$STICK"/bundles/*.bundle >/dev/null 2>&1; then die "the drop bundle was left on the stick after Bob took it."; fi
+
+say "The trial passed: two people with nothing but a stick sent, took, replied, refused a copy, left a stranger with nothing, and passed a blind bundle through the shared drop."
