@@ -30,6 +30,7 @@ sn id new "Your Name"                  # a key, with a passphrase you type twice
 sn card bob                            # a card for Bob: a fresh mailbox only he is told
 sn contact add bob bob-card.sncard     # read his card; both read out the safety number; say yes if it matches
 sn send --to bob --on /media/stick report.pdf
+sn send --drop --to bob --on /media/stick report.pdf   # for a dead drop: the stick doesn't say whom it is for, not even a mailbox
 sn take /media/stick                   # what is meant for you goes in a new folder under your store
 ```
 

@@ -352,6 +352,12 @@ refusal, and 2 on a mistake in the arguments. A key is never shown without "Not 
   contact alone, so recipients don't learn of each other) and puts each in a bundle to that contact's mailbox, lifetime 30 days, dated by the day.
   It says how many bundles went on the stick and how big each is. The first time, it says in words that a signature proves to the recipient who
   sent it, and would to anyone they show it to (design §5.2 step 5), and records that it did.
+- **`sn send --drop --to <contact>… --on <folder> <file>…`** is the same, except that every bundle is addressed to the group endpoint
+  `dtn://sn/~drop` (`Mailbox::BLIND`) and not to the contact's mailbox. The envelope is unchanged (`to` still names the one contact and `reply`
+  is still the mailbox given to them, both inside the seal), so nothing written to the stick names the contact or their mailbox. What a carrier
+  sees of such a bundle is what design §3.2 lists and no more: the day it was made, its lifetime, its size step, and that it is for the drop.
+  It says that the bundles are addressed to the shared drop, so that whoever finds the stick can't tell whom they are for, and that each person
+  who reads from the drop tries every bundle there and only the person each was sealed to can open it. Without `--drop` nothing changes.
 - **`sn card <contact> --qr <dir>`**, **`sn qr write`**, **`sn qr show`** and **`sn qr read`** carry a bundle or a card by QR codes and paper, and are in §7.5.
 - **`sn take <folder> [--keep]`** reads the folder (`folder::take` at `FOLDER_CAP`). A bundle addressed to a mailbox the user gave out, or the group
   endpoint, is opened with the user's key, all the contacts, the app `files` and the seen-set. On success the `id` is written to `seen` **first**,
@@ -359,7 +365,8 @@ refusal, and 2 on a mistake in the arguments. A key is never shown without "Not 
   name only (after the last `/` or `\`), no control or hiding characters, no `..`, no leading `.`, at most 255 bytes, and never over another file
   (a second `a.txt` is `a (2).txt`). Bundles for other mailboxes are left and counted. A refusal is one sentence, the `Refused` text with the name
   of the bundle's file, never any content, and that bundle is left on the stick; so is one whose lifetime has run out, which is refused by name.
-  A group-endpoint bundle that none of the user's keys opens is for someone else and counted as such. What the folder crate skipped is listed.
+  A group-endpoint bundle that none of the user's keys opens is for someone else and counted as such, with no refusal and exit status 0, whether
+  the user has contacts or none; one that opens but was signed by someone who isn't a contact is refused, as a mailbox bundle is. What the folder crate skipped is listed.
   The exit status is 1 if any bundle meant for the user was refused.
 
 `take` opens against all the contacts at once (`Recipients::parse_contacts`, up to `MAX_CONTACTS`, 1024). Opening against them eight at a
@@ -377,7 +384,8 @@ environment variable and never an argument. It is held in a zeroizing string, an
 `--network none` and `sn` built on the host mounted read-only. Each has a folder of their own for `$SN_HOME`, and all share one folder as the
 stick. The cards cross by the shared folder, standing in for meeting. It checks that both sides are shown the same safety number, that two files
 come out byte for byte, that a reply goes back, that a bundle copied back onto the stick is refused as seen, and that a third person who traded
-no card takes nothing and leaves the bundles where they were. It exits non-zero at the first difference.
+no card takes nothing and leaves the bundles where they were, and that a blind bundle sent with `--drop` holds no trace of the recipient's mailbox, is passed over by
+a third person with exit 0, and is taken by the person it was sealed to. It exits non-zero at the first difference.
 
 ## 7. QR and paper (SN-2a)
 
