@@ -25,7 +25,13 @@ ignore = [
 
 [licenses]
 version = 2
-allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
+allow = [
+    "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib",
+    # A public-domain dedication, with no conditions: bitcoin_hashes and its two helpers, which `ur` (the QR bearer, SN-2a) uses for its checksums.
+    "CC0-1.0",
+    # A permissive licence of the same kind as MIT: minicbor, which `ur` reads and writes its parts with.
+    "BlueOak-1.0.0",
+]
 confidence-threshold = 0.9
 
 [bans]

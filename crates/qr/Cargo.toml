@@ -1,0 +1,23 @@
+[package]
+name = "sneakernet-qr"
+description = "The Sneakernet QR and paper bearer: a bundle or a contact card as a stream of QR codes, or as printed pages, and back."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ur.workspace = true
+qrcode.workspace = true
+rqrr.workspace = true
+png.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

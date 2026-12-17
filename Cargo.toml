@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bundle", "crates/sn", "crates/folder", "crates/seal"]
+members = ["crates/bundle", "crates/sn", "crates/folder", "crates/seal", "crates/qr"]
 # The fuzz crate needs nightly and cargo-fuzz; it builds on its own.
 exclude = ["fuzz"]
 
@@ -23,6 +23,7 @@ proptest = "1"
 sneakernet-bundle = { version = "0.1.0", path = "crates/bundle" }
 sneakernet-folder = { version = "0.1.0", path = "crates/folder" }
 sneakernet-seal = { version = "0.1.0", path = "crates/seal" }
+sneakernet-qr = { version = "0.1.0", path = "crates/qr" }
 # OpenPGP (SNEAKERNET section 5): craft-libs' craft-openpgp reads keys and checks their signatures; rPGP, at the
 # version it pins, encrypts, signs and opens. rand 0.8 is the generation of random-number traits rPGP 0.21 takes.
 craft-openpgp = { version = "0.1", git = "https://github.com/storytold/craft-libs", rev = "7c069a8923d898fd93fb634325beee6f5e92a6f4" }
@@ -37,6 +38,12 @@ clap = { version = "4", features = ["derive"] }
 etcetera = "0.11"
 rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 tempfile = "3"
+# The QR and paper bearer (SN-2a): ur is Blockchain Commons' Uniform Resources (fountain codes and Bytewords); qrcode makes the codes and rqrr
+# reads them back; png writes and reads the images. Nothing else at run time: the PDF is written by hand.
+ur = "0.5"
+qrcode = { version = "0.15", default-features = false }
+rqrr = { version = "0.11", default-features = false }
+png = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -47,6 +54,18 @@ expect_used = "deny"
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+# The picture-reading tests (SN-2a) read hundreds of images; an unoptimised rqrr takes a minute over them. These crates only.
+[profile.dev.package.rqrr]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.sneakernet-qr]
+opt-level = 3
 
 [profile.release]
 lto = true
