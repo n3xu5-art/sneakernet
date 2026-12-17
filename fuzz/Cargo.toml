@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 sneakernet-bundle = { path = "../crates/bundle" }
+sneakernet-qr = { path = "../crates/qr" }
 
 # Not part of the main workspace: it needs nightly and cargo-fuzz.
 [workspace]
@@ -17,6 +18,13 @@ sneakernet-bundle = { path = "../crates/bundle" }
 [[bin]]
 name = "decode"
 path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_part"
+path = "fuzz_targets/decode_part.rs"
 test = false
 doc = false
 bench = false

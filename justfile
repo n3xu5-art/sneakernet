@@ -14,7 +14,8 @@ check:
 trial:
     scripts/trial.sh
 
-# The fuzz target for 10 minutes (needs nightly and cargo-fuzz). CI runs this on main.
-fuzz seconds="600":
+# Each fuzz target for 10 minutes (needs nightly and cargo-fuzz): `decode` is a bundle's bytes, `decode_part` is a QR part's text. CI runs this
+# on main. Name one target to run only it.
+fuzz seconds="600" target="":
     # The host target named, since a prebuilt cargo-fuzz otherwise builds for the target it was built for (musl in CI).
-    cd fuzz && cargo +nightly fuzz run --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" decode -- -max_total_time={{seconds}} -max_len=70000
+    for t in {{ if target == "" { "decode decode_part" } else { target } }}; do (cd fuzz && cargo +nightly fuzz run --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" "$t" -- -max_total_time={{seconds}} -max_len=70000); done

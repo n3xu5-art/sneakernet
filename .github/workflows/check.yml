@@ -18,6 +18,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-deny
+      # The paper tests draw a PDF, check it with qpdf and read it back through poppler; in CI they must run, not skip.
+      - name: install poppler-utils and qpdf
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils qpdf
       - name: just check
         run: just check
 
@@ -36,7 +39,7 @@ jobs:
         run: just trial
 
   fuzz:
-    # Ten minutes of the decode target, on main only.
+    # Ten minutes of each fuzz target (decode, decode_part), on main only.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: check
     runs-on: ubuntu-24.04
@@ -46,7 +49,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-fuzz
-      - name: fuzz decode for 600 seconds
+      - name: fuzz each target for 600 seconds
         run: just fuzz 600
       - name: keep what the fuzzer found
         if: failure()
