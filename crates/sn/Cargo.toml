@@ -1,0 +1,36 @@
+[package]
+name = "sneakernet-cli"
+description = "sn: the Sneakernet command line. Two people swap contact cards, then send and take files by a stick or any folder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "sneakernet_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "sn"
+path = "src/main.rs"
+
+[dependencies]
+sneakernet-bundle.workspace = true
+sneakernet-folder.workspace = true
+sneakernet-seal = { workspace = true, features = ["secret"] }
+ciborium.workspace = true
+clap.workspace = true
+etcetera.workspace = true
+rustix.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+pgp.workspace = true
+rand08.workspace = true
+
+[lints]
+workspace = true

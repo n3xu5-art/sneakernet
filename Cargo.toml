@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bundle", "crates/folder", "crates/seal"]
+members = ["crates/bundle", "crates/sn", "crates/folder", "crates/seal"]
 # The fuzz crate needs nightly and cargo-fuzz; it builds on its own.
 exclude = ["fuzz"]
 
@@ -21,6 +21,7 @@ libc = "0.2"
 thiserror = "2"
 proptest = "1"
 sneakernet-bundle = { version = "0.1.0", path = "crates/bundle" }
+sneakernet-folder = { version = "0.1.0", path = "crates/folder" }
 sneakernet-seal = { version = "0.1.0", path = "crates/seal" }
 # OpenPGP (SNEAKERNET section 5): craft-libs' craft-openpgp reads keys and checks their signatures; rPGP, at the
 # version it pins, encrypts, signs and opens. rand 0.8 is the generation of random-number traits rPGP 0.21 takes.
@@ -30,6 +31,12 @@ rand08 = { package = "rand", version = "0.8", default-features = false, features
 # The envelope's inner header (SNEAKERNET section 5.2): the one CBOR crate of the lineup (section 3.4).
 ciborium = "0.2.2"
 zeroize = "1"
+# The `sn` command line (SN-1c): clap for the arguments and etcetera for where the store lives, as n3xu5-rs and WebCraft do; rustix turns
+# echo off while a passphrase is typed (already in the tree through tempfile).
+clap = { version = "4", features = ["derive"] }
+etcetera = "0.11"
+rustix = { version = "1", default-features = false, features = ["std", "termios"] }
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
