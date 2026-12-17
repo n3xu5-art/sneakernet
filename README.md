@@ -15,6 +15,9 @@ This repository holds the first parts of the suite:
 
 - **`sneakernet-seal`** (`crates/seal`): the envelope, and the keys that make and open it. One OpenPGP message, signed and sealed, every
   one the same shape and padded to a fixed set of sizes, so that a carrier can tell neither who it is for nor how many.
+- **`sneakernet-qr`** (`crates/qr`): the QR and paper bearer. A bundle or a contact card as a stream of QR codes that a camera can read in any
+  order and with some missing (Uniform Resources, with fountain codes), or as printed pages with the same codes and the words under each, and
+  back. Nothing leaves your machine to do it.
 - **`sneakernet-cli`** (`crates/sn`): the program, `sn`. Two people make a key each, trade contact cards, check a safety number together, and
   then send and take files by a stick, or any folder.
 
@@ -30,8 +33,20 @@ sn send --to bob --on /media/stick report.pdf
 sn take /media/stick                   # what is meant for you goes in a new folder under your store
 ```
 
+A bundle or a card can also go by QR code or paper, with no stick:
+
+```
+sn qr write bundle-file.bundle out    # frames/ (pictures of codes), pages.pdf to print, pages.txt of the words under each code
+sn qr show bundle-file.bundle         # or play the codes in the terminal, for another machine's camera (Enter stops)
+sn qr read out/frames --into /tmp/drop   # pictures back to a bundle; then: sn take /tmp/drop
+sn qr read --typed pages.txt --into /tmp/drop   # or from the words under the codes, typed or copied
+sn card bob --qr bob-card-codes       # the same for a card; sn qr read ... saves it, then sn contact add
+```
+
+A message may be at most 64 KiB, so a bundle of a small file or a note goes this way and a large one goes on a stick.
+
 Your files are kept in `$SN_HOME`, or else your data folder (`~/.local/share/sneakernet`). Every key is shown with "Not yet post-quantum.".
-`SPEC.md` §5 and §6 say exactly what a card, the safety number and each command are.
+`SPEC.md` §5 and §6 say exactly what a card, the safety number and each command are, and §7 the QR and paper bearer.
 
 ## Read next
 
@@ -47,13 +62,15 @@ You need Rust 1.98 or newer, `just` and `cargo-deny`.
 just check
 ```
 
-runs the format check, clippy with warnings as errors, the tests (including property tests that `decode` never panics on any bytes),
+runs the format check, clippy with warnings as errors, the tests (including property tests that `decode` never panics on any bytes, and
+the pictures and PDFs of the QR bearer drawn and read back, which need poppler-utils and qpdf installed; without them those tests say they skipped),
 `cargo deny check` (licences, advisories, and a ban on every networking crate) and `scripts/no-network.sh`.
 
 `just trial` builds `sn` and runs Alice, Bob and Carol in three rootless Podman containers with no network and a stick between them
 (`scripts/trial.sh`; it needs Podman, and says so plainly if it is missing). CI runs it too.
 
-`just fuzz` runs the `decode` fuzz target for ten minutes (nightly Rust and `cargo-fuzz`). CI does it on every push to `main`.
+`just fuzz` runs the `decode` and `decode_part` fuzz targets for ten minutes each (nightly Rust and `cargo-fuzz`); `just fuzz 300 decode_part` runs
+one of them for five. CI does it on every push to `main`.
 
 ## Where `bp7` comes from
 

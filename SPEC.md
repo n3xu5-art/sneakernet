@@ -1,8 +1,8 @@
-# Sneakernet bundle, folder, envelope and `sn`: specification (SN-1a, SN-1b, SN-1c)
+# Sneakernet bundle, folder, envelope, `sn` and QR and paper: specification (SN-1a, SN-1b, SN-1c, SN-2a)
 
 This is what `sneakernet-bundle` and `sneakernet-folder` build and read today. The reasons are in n3xu5's
 `docs/design/SNEAKERNET.md` (§3, §4.1). Where this text and the code disagree, the tests in `crates/*/tests` say which is right, and one
-of them is a bug. The envelope (what is inside the payload) is §4 (SN-1b); the contact card, the safety number and the `sn` program are §5 and §6 (SN-1c).
+of them is a bug. The envelope (what is inside the payload) is §4 (SN-1b); the contact card, the safety number and the `sn` program are §5 and §6 (SN-1c); the QR and paper bearer is §7 (SN-2a).
 
 The words "must" and "refused" are meant exactly: a reader that finds a bundle breaking a "must" refuses the **whole bundle** and says
 which rule, using the name in the right-hand column of §2.2 (the `Refused` type). No refusal includes any of the bundle's bytes.
@@ -352,6 +352,7 @@ refusal, and 2 on a mistake in the arguments. A key is never shown without "Not 
   contact alone, so recipients don't learn of each other) and puts each in a bundle to that contact's mailbox, lifetime 30 days, dated by the day.
   It says how many bundles went on the stick and how big each is. The first time, it says in words that a signature proves to the recipient who
   sent it, and would to anyone they show it to (design §5.2 step 5), and records that it did.
+- **`sn card <contact> --qr <dir>`**, **`sn qr write`**, **`sn qr show`** and **`sn qr read`** carry a bundle or a card by QR codes and paper, and are in §7.5.
 - **`sn take <folder> [--keep]`** reads the folder (`folder::take` at `FOLDER_CAP`). A bundle addressed to a mailbox the user gave out, or the group
   endpoint, is opened with the user's key, all the contacts, the app `files` and the seen-set. On success the `id` is written to `seen` **first**,
   then the files into a new `received/` folder, and the bundle is removed from the stick unless `--keep`. Every file name is cleaned: its base
@@ -377,3 +378,97 @@ environment variable and never an argument. It is held in a zeroizing string, an
 stick. The cards cross by the shared folder, standing in for meeting. It checks that both sides are shown the same safety number, that two files
 come out byte for byte, that a reply goes back, that a bundle copied back onto the stick is refused as seen, and that a third person who traded
 no card takes nothing and leaves the bundles where they were. It exits non-zero at the first difference.
+
+## 7. QR and paper (SN-2a)
+
+A bundle or a contact card can cross a gap with no stick and no link: as codes on a screen that another machine's camera reads, or as printed pages.
+`sneakernet-qr` (`crates/qr`) cuts a message into parts, draws each as a QR code, writes the pages, and reads parts back; `sn qr` (§7.5) is the way
+people use it. The reasons are in n3xu5's `docs/design/SNEAKERNET.md` (§4, the bearer table, and §8.1). It uses `ur` 0.5 for the parts, `qrcode` and
+`rqrr` for the codes, and `png` for pictures; the PDF is written by hand.
+
+### 7.1 The parts
+
+A message is the bytes of a `.bundle` or a `.sncard` file, as they are, and no more than **64 KiB** (`MAX_MESSAGE`, the cap of a radio bearer). More is
+refused with a sentence, and so is nothing at all. A message is sent as Uniform Resources (Blockchain Commons BCR-2020-005, with the words of
+BCR-2020-012):
+
+- The UR type is `sn-bundle` for a bundle and `sn-card` for a contact card, in lower case.
+- The message is cut into pieces of the same size, at most 200 bytes each by default (`DEFAULT_FRAGMENT`; an encoder takes 16 to 400). The first
+  parts, as many as there are pieces, carry one piece each: the **pure parts**. The parts after them are **fountain parts**, each the exclusive or of
+  some of the pieces, without end. A reader that has missed some parts finishes from any parts that give it every piece, in any order.
+- A part is the text `ur:<type>/<n>-<count>/<fragment>`: its number, the number of pieces, and the fragment, with the cut-off message length and a
+  checksum, in minimal Bytewords. Every part, even of a message of one piece, is of this form.
+- Fountain parts are not free: a message of 328 pieces needs about 500 of the parts that arrive, in any order, and one of 40 needs about 60 to 80.
+
+The decoder takes parts as text, in any case, in any order, and any number of times. It refuses, without changing what it holds:
+
+- a part that is not of this form, whose type is neither of ours, or whose numbers don't fit;
+- a part of the other kind than the first, or of another message than the first (a different count, length or checksum): "Read one message at a time";
+- a part whose Bytewords don't check, which is **damaged**;
+- a message of more than `MAX_SEQ_LEN` pieces (64 KiB divided by the smallest fragment, 16, so 4096), and a part over 1 KiB (`MAX_PART`) as text;
+- more than eight times the count of different parts, which no honest sender needs.
+
+It ends with the message, once every piece is known and the message checks against its checksum, or says how many pieces are known and how many different
+parts it has had. It never panics on any string: a property test and the fuzz target `decode_part` say so.
+
+### 7.2 Codes and pictures
+
+A part is drawn in upper case, which is how UR meets QR's alphanumeric mode, at error correction level **M**, with a quiet zone of **4 modules**, black
+on white. A picture (`qr::image`) is a grey-scale PNG with 6 pixels to a module. `qr::read` finds every code in a PNG picture and returns the text
+of each. It reads a picture of up to 50 million pixels and 64 MiB; anything else it refuses with a sentence. A picture in which it finds nothing is
+read again with each pixel the median of its neighbours (3 by 3, then 5 by 5), and at half its size, since a noisy camera speckles a picture and
+a code reader samples one pixel to a module. Codes turned by 90 or 180 degrees, shrunk to 2 pixels a module, or with 2% of the pixels wrong are read,
+as the tests show; a reader of pictures is as good as `rqrr`, though, and a code lost to speckle is lost.
+
+### 7.3 Paper
+
+`paper::pdf(parts, title)` writes a PDF 1.4 and `paper::text(parts)` the same parts as text.
+
+- **Pages** are 210 by 279.4 mm (A4's width and US Letter's height). The content of a page is within 190 by 250 mm, centred, so a page prints whole on
+  either size of paper. Each page holds two parts, the last page one if the count is odd.
+- **Each part** is its code, drawn as filled squares in one vector path so that it prints sharp at any size, and under it the part as text in 9-point
+  Courier: `ur:sn-bundle/3-7/` and then the fragment in **standard-style** Bytewords (four-letter words separated by spaces). Courier is one of the
+  standard 14 fonts, so nothing is embedded and the text can be copied out of the file.
+- **Each page** begins with its title, "Page n of m", and "Scan the codes in any order. If a code won't scan, type the words under it into
+  `sn qr read --typed`."
+- The document's `/Title` and `/Lang (en)` are set. The cross-reference table has exact offsets, and `qpdf --check` passes. Nothing on a page is
+  conveyed by colour alone.
+- **`paper::text`** gives each part as it is printed, its prefix and then its words on one line, one part to a paragraph, for a screen reader or for
+  copying by hand. It is what `pages.txt` holds.
+
+### 7.4 Typed words
+
+`typed::to_part` takes a part as typed, its `ur:<type>/<n>-<count>/` and then standard Bytewords, in any case and with any spaces or line breaks, and
+gives the minimal form the decoder reads. A word that is not one of the 256 Bytewords is refused by its number and the word, cut to 16 characters:
+"word 12, 'abcd', isn't a Bytewords word." A mistake that is still a word is caught by the checksum at the end of the part. `typed::split` cuts a
+whole text, such as `pages.txt`, into parts: a part starts at a word that begins with `ur:`.
+
+### 7.5 `sn qr`
+
+Nothing a command reads is run or opened: it is only decoded, and a bundle is checked with `Bundle::decode` and a card with `Card::decode` before it
+is kept.
+
+- **`sn qr write <file> <dir>`**: the file must end in `.bundle` or `.sncard` and must decode as one; a bundle of more than 64 KiB is refused with a
+  sentence. `<dir>` must not exist or be empty. It writes `frames/0001.png`, `0002.png` and so on (the pure parts, then as many fountain parts again,
+  so that a camera that misses some of a pass still finishes in the next), `pages.pdf` (the pure parts, titled "Sneakernet bundle" or "Sneakernet
+  contact card", never with the file's name) and `pages.txt`, and says how many of each. Everything is made before anything is written.
+- **`sn qr show <file>`**: says "Point the other machine's camera at this, or photograph it.", then plays the frames in the terminal as Unicode half
+  blocks (`qrcode`'s dense renderer, drawn black on white by the terminal's own colours), about four a second and round and round, until Enter is
+  pressed or the input ends (or Ctrl-C). It refuses with a sentence if the terminal is narrower, or shorter, than the code.
+- **`sn qr read [--typed] <path>… [--into <folder>]`**: each path is a picture (PNG) or a folder of them, read in name order; with `--typed`, a text
+  file (or a folder of them) of typed parts. Reading stops when the message is whole.
+  - A **bundle** is put in `<folder>` with `folder::put`, ready for `sn take <folder>`; `--into` is needed for one. A bundle already there is said
+    to be, and nothing is written.
+  - A **card** is saved as `<its name>.sncard` in the current folder (the name as `sn card` makes a file name), never over a file, ready for `sn
+    contact add`.
+  - A **part of another kind or message** than the first is refused, and the exit status is 1.
+  - Pictures that can't be read and codes that aren't Sneakernet parts are counted and left out. A typed part with a wrong word, or that doesn't
+    check, is refused with its place, since someone typing can mend it.
+  - If the message is **not whole**, it says how many pieces it has, from how many different parts, and about how many more are needed, and exits 1.
+- **`sn card <contact> --qr <dir>`** makes the card as before and writes it as `sn qr write` does. The folder is checked first, so a refusal
+  leaves no card and no mailbox behind.
+
+### 7.6 What is not here
+
+The camera and the screen of a sidecar, which read and show these codes on a phone or in WebCraft (SN-2b), are later, and will call this crate. A part
+holds no cryptography: what is in a message is sealed by the envelope (§4), and the codes and pages show only that there is a message, and its size.
