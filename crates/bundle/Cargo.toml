@@ -1,0 +1,19 @@
+[package]
+name = "sneakernet-bundle"
+description = "The Sneakernet bundle: a strict profile of BPv7 (RFC 9171) for things carried by hand."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+bp7.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

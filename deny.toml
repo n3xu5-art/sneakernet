@@ -1,0 +1,47 @@
+# `cargo deny check`. The first job of this suite is to be carried by hand, so nothing in it may reach for a network.
+
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # humantime, which bp7 uses to print dates (`dtntime`), is unmaintained because chrono is. Nothing here prints a date with it, and it
+    # parses nothing from a stranger. The real fix is upstream's (bp7 could print RFC 3339 itself); to raise with dtn7/bp7-rs after the
+    # ciborium change. Remove this line when bp7 drops it.
+    { id = "RUSTSEC-2026-0542", reason = "bp7's date printing only; no input from outside reaches it; fix belongs upstream" },
+]
+
+[licenses]
+version = 2
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# No networking crate, anywhere in the graph (WebCraft's offline check, the same list). Bearers that need a network (the internet and
+# the overlays: SNEAKERNET.md §4.5) will be separate crates behind features, which this check will then be told about by name.
+deny = [
+    { crate = "reqwest" },
+    { crate = "hyper" },
+    { crate = "h2" },
+    { crate = "ureq" },
+    { crate = "tokio" },
+    { crate = "async-std" },
+    { crate = "mio" },
+    { crate = "socket2" },
+    { crate = "trust-dns-resolver" },
+    { crate = "hickory-resolver" },
+    { crate = "curl" },
+    { crate = "isahc" },
+    { crate = "surf" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# bp7 comes from the n3xu5-art fork until dtn7/bp7-rs#22 is released (Cargo.toml).
+allow-git = ["https://github.com/n3xu5-art/bp7-rs"]

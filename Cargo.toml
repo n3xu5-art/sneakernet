@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/bundle", "crates/folder"]
+# The fuzz crate needs nightly and cargo-fuzz; it builds on its own.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/n3xu5-art/sneakernet"
+
+[workspace.dependencies]
+# bp7 comes from the n3xu5-art fork until dtn7/bp7-rs#22 (serde_cbor to ciborium) is released; then the version
+# that has it replaces this line. `default-features = false` drops `binary-build`, which only serves bp7's own CLI.
+bp7 = { version = "0.12", git = "https://github.com/n3xu5-art/bp7-rs", rev = "8ffdf338c15edb077104950e09686248ae0e017a", default-features = false }
+getrandom = "0.4"
+sha2 = "0.11"
+libc = "0.2"
+thiserror = "2"
+proptest = "1"
+sneakernet-bundle = { version = "0.1.0", path = "crates/bundle" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.release]
+lto = true

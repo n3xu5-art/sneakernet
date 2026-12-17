@@ -1,0 +1,188 @@
+# Sneakernet bundle and folder: specification (SN-1a)
+
+This is what `sneakernet-bundle` and `sneakernet-folder` build and read today. The reasons are in n3xu5's
+`docs/design/SNEAKERNET.md` (§3, §4.1). Where this text and the code disagree, the tests in `crates/*/tests` say which is right, and one
+of them is a bug. The envelope (what is inside the payload) is not part of this document yet; it is SN-1b.
+
+The words "must" and "refused" are meant exactly: a reader that finds a bundle breaking a "must" refuses the **whole bundle** and says
+which rule, using the name in the right-hand column of §2.2 (the `Refused` type). No refusal includes any of the bundle's bytes.
+
+## 1. Overview
+
+A Sneakernet bundle is a BPv7 bundle (RFC 9171) with a narrow profile, so that what a carrier of a stick, a sheet of paper or a radio link
+can see of it is as little as BPv7 allows: that there is a bundle, how big it is, the day it was made (or nothing), how long it lives, and a
+mailbox that means nothing to them.
+
+- **One CBOR crate.** Bundles are read and written by `bp7` on `ciborium`. Until that change is released upstream, `bp7` comes from the
+  n3xu5-art fork, branch `ciborium` (`serde_cbor` is unmaintained: RUSTSEC-2021-0127).
+- **One way to write each bundle.** `decode` accepts a bundle only if writing it again gives exactly the bytes that were read (§2.4). A bundle
+  has no second spelling, so nothing can hide in the choices an encoder has.
+- **Sizes are capped before anything is read.** A bundle larger than the cap of its bearer is refused without being parsed (§2.3).
+- **No cryptography here.** The payload is whatever the caller hands in; in practice, a sealed envelope.
+
+## 2. The bundle
+
+### 2.1 Layout
+
+The bundle is one CBOR indefinite-length array (`9f` ... `ff`, RFC 9171 §4.1) of a primary block and then canonical blocks, in this order.
+
+| Block | Fields | Value |
+|---|---|---|
+| Primary | version | 7 |
+| | bundle processing flags | exactly `0x04`: must-not-fragment, and nothing else |
+| | CRC type | 2 (CRC-32C), with the 4-byte CRC |
+| | destination | `[1, "//sn/<service>"]`: a mailbox, or the group endpoint (§2.2) |
+| | source | `dtn:none` (`[1, 0]`) |
+| | report-to | `dtn:none` (`[1, 0]`) |
+| | creation timestamp | `[ms, sequence]`: see below |
+| | lifetime | milliseconds, at most 31,536,000,000 (365 days); 30 days (2,592,000,000) by default |
+| Bundle Age (type 7, number 3) | age in ms | **only** when the creation time is 0; 0 when made |
+| Hop Count (type 10, number 2) | `[limit, count]` | `[16, 0]` when made; the count never exceeds the limit |
+| Payload (type 1, number 1) | the payload | **last**; exactly one |
+
+All blocks other than the primary have block flags 0 and no CRC. The destination's scheme is `dtn`, node `sn`.
+
+- **Mailbox.** `dtn://sn/` and 26 lowercase base32 letters (RFC 4648 alphabet `a-z2-7`, no padding) for 16 random bytes. The last
+  letter's two unused bits must be zero, so every mailbox has one spelling. The group endpoint of blind bundles is `dtn://sn/~drop`.
+- **Creation time.** Either **a day boundary**: midnight UTC, in milliseconds of DTN time (since 2000-01-01T00:00:00Z), so a multiple of
+  86,400,000 and not 0; or **0, with a Bundle Age block**, for a bundle made with "no date". The sequence number is 64 random bits, so two
+  bundles of the same day look nothing alike.
+- **No fragments.** The is-fragment flag is never set and there are no fragment fields.
+
+### 2.2 The rules, and what is refused
+
+| Rule | `Refused` |
+|---|---|
+| More bytes than the bearer's cap (checked before parsing) | `TooBig` |
+| Not a BPv7 bundle (including bytes after the last `ff`) | `NotABundle` |
+| Source isn't `dtn:none` | `HasSource` |
+| Report-to isn't `dtn:none` | `HasReportTo` |
+| The is-fragment flag is set | `IsFragment` |
+| The must-not-fragment flag is not set | `MayFragment` |
+| Any status-report flag is set (reception, forwarding, delivery, deletion, status time, application ack) | `StatusReportRequested` |
+| Any other flag is set (including administrative record and the reserved bits) | `UnexpectedFlags` |
+| The primary block's CRC type isn't CRC-32C | `NoPrimaryCrc` |
+| The primary block's CRC-32C is wrong | `PrimaryCrcWrong` |
+| The destination isn't a valid mailbox or `dtn://sn/~drop` | `BadDestination` |
+| The creation time isn't 0 or a day boundary | `CreatedNotOnDay` |
+| The creation time is 0 and there is no Bundle Age block | `NoAge` |
+| The creation time is a day and there is a Bundle Age block | `AgeWithDate` |
+| More than one Bundle Age block | `ManyAges` |
+| The lifetime is over a year | `LifetimeTooLong` |
+| No Hop Count block | `NoHopCount` |
+| More than one Hop Count block | `ManyHopCounts` |
+| The limit isn't 16 (or the block can't be read) | `HopLimit` |
+| The count is over the limit | `HopsExceeded` |
+| No payload block | `NoPayload` |
+| More than one payload block | `ManyPayloads` |
+| A block of any other type | `OtherBlock` |
+| The last block isn't the payload | `PayloadNotLast` |
+| RFC 9171 finds it invalid in some other way (block numbers repeat, a block's CRC is wrong) | `Malformed` |
+| Valid, but not exactly what this format writes (§2.4) | `NotCanonical` |
+
+(`NoRandomness` is not a rule: it is what `Bundle::new` and `Mailbox::random` say when the system gives no random numbers.)
+
+A bundle that breaks several rules is refused for one of them; which one is not part of the format. `Bundle::new` applies the lifetime
+and size rules too (`LifetimeTooLong`, `TooBig`), so what `new` returns always decodes.
+
+### 2.3 Caps
+
+| Bearer | Cap |
+|---|---|
+| Folder, and the internet and overlays | `FOLDER_CAP` = 16 MiB (16,777,216 bytes) |
+| Radio | `RADIO_CAP` = 64 KiB (65,536 bytes) |
+
+`decode(bytes, cap)` compares `bytes.len()` with `cap` before it reads a byte. A payload larger than the folder cap is refused by `new`.
+
+### 2.4 One way to write it
+
+After a bundle passes every rule above, `decode` writes it again and compares with what it read. If they differ it is refused as
+`NotCanonical`. This keeps out, for instance, a definite-length outer array, a CRC on a block that has none here, non-shortest
+integers and block flags that RFC 9171 allows but this format never writes.
+
+### 2.5 What a carrier sees
+
+The bytes of the bundle: its size, the day (or nothing), the lifetime, the mailbox (or that it is blind) and 64 random bits of sequence
+number. Not who sent it, who it is for, what it is, how many recipients there are, or the time of day.
+
+### 2.6 Example
+
+A dated bundle to the mailbox of the bytes 0 to 15 (`dtn://sn/aaaqeayeaudaocajbifqydiob4`), made on 2026-12-16 (day 9,846), sequence
+number `0x0123456789abcdef`, the default 30-day lifetime, payload `hello`. The test `crates/bundle/tests/spec_example.rs` builds
+these bytes and fails if they change.
+
+```
+9f890704028201781f2f2f736e2f6161617165617965617564616f63616a626966717964696f6234820100820100821b000000c6115668001b0123456789abcdef1a9a7ec80044937c0b2f850a0200004382100085010100004568656c6c6fff
+```
+
+Taken apart:
+
+```
+9f                                    indefinite-length array: the bundle
+  89                                  primary block: array of 9
+    07                                  version 7
+    04                                  flags: must not fragment
+    02                                  CRC type 2: CRC-32C
+    82 01 78 1f 2f2f736e2f...3462       destination [1, "//sn/aaaqeayeaudaocajbifqydiob4"]
+    82 01 00                            source: dtn:none
+    82 01 00                            report-to: dtn:none
+    82 1b 000000c611566800              creation timestamp: [day 9846 in ms,
+          1b 0123456789abcdef                                 sequence]
+    1a 9a7ec800                         lifetime: 2,592,000,000 ms (30 days)
+    44 937c0b2f                         CRC-32C (a byte string of 4)
+  85 0a 02 00 00 43 82 10 00          hop count block: type 10, number 2, flags 0, no CRC, data [16, 0]
+  85 01 01 00 00 45 68656c6c6f        payload block: type 1, number 1, flags 0, no CRC, data "hello"
+ff                                    end of the array
+```
+
+## 3. The folder
+
+### 3.1 Layout
+
+```
+<dir>/
+  README.txt            what this is and how to open it, in plain words
+  bundles/
+    <sha256>.bundle     one file per bundle
+```
+
+- A bundle's file name is the **SHA-256 of its bytes** in 64 lowercase hex digits, then `.bundle`. There are no other names and no
+  dates. The file holds the bytes of §2 and nothing else.
+- `dir` and `bundles` must be folders of their own, not links to folders.
+
+### 3.2 Putting
+
+`put(dir, &bundle)` makes `dir`, `bundles` and `README.txt` if they are missing and writes the bundle to a **new** file (`create_new`):
+it never overwrites, follows no link, and an existing file of that name is `AlreadyThere`. It leaves an existing `README.txt` alone. It
+returns the path of the file.
+
+### 3.3 Taking
+
+`take(dir, cap)` lists `bundles/` and, for each entry in name order, either returns the bundle with its path or names the entry in
+`Skipped { name, why }`. It reads only entries whose name ends in `.bundle`, and only if the entry is a **regular file** (judged by
+`lstat`, then again on what was opened, with `O_NOFOLLOW | O_NONBLOCK` on Unix, so a link put there in the meantime, or a pipe that would
+never end, is not read), no larger than `cap` bytes, whose name is the SHA-256 of its content, and which `Bundle::decode(bytes, cap)`
+accepts. Everything else is skipped: links, FIFOs, folders, oversized files, names that aren't bundle names, files whose name isn't the
+hash of their content, and anything that doesn't decode (with the sentence of the `Refused`). A file is never opened if `lstat` says it
+isn't a plain file, and never more than `cap + 1` bytes of one are read.
+
+`take` never deletes, renames or changes a file: a drop is shared, and what one person took is for the next to take too. Deciding what a
+person has already seen belongs to the tool above it.
+
+### 3.4 README.txt
+
+Exactly this text (also `sneakernet_folder::README`; a test checks that it is plain ASCII and says what matters):
+
+```
+This folder holds Sneakernet bundles.
+
+A Sneakernet bundle is an encrypted message or file. Nobody who only carries or copies this folder can read what is
+in the bundles, or tell who wrote them or who they are for. That is on purpose.
+
+It is safe to copy this whole folder, to put it on a stick or a shared drive, and to give it to someone else.
+Please don't change or delete the files in the "bundles" folder: each one is named after what it holds, and the
+program that opens them skips any that have been changed.
+
+To open what is meant for you, run the Sneakernet program, `sn`, on your own computer and tell it to open this folder.
+To leave something for someone, tell `sn` to send to this folder. You don't need an internet connection for either.
+```
