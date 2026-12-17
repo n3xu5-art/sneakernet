@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use pgp::composed::{EncryptionCaps, KeyType, Message, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder};
-use pgp::types::{KeyVersion, Password};
+use pgp::types::{KeyVersion, Password, StringToKey};
 use rand08::SeedableRng;
 use rand08::rngs::StdRng;
 
@@ -359,6 +359,23 @@ fn a_sealed_message_is_known_by_its_packets_and_its_keys_by_their_ids() {
         MessageBuilder::from_bytes("", text.clone().into_bytes()).to_armored_string(StdRng::seed_from_u64(1), ArmorOptions::default()).unwrap();
     assert!(clear.starts_with("-----BEGIN PGP MESSAGE-----") && !is_sealed_message(&clear) && !ours.sealed_to_these(&clear));
     assert!(!is_sealed_message(&public(&keys[0])) && !is_sealed_message("") && !is_sealed_message(&to_ours[..to_ours.len() / 2]));
+    // Words around the block, a second block, or an armour header that carries words: none is a sealed message (found in reviewing SN-3a).
+    let with_header = to_ours.replacen("-----\n", "-----\nComment: the words in the clear\n", 1);
+    for forged in
+        [format!("the words in the clear\n{to_ours}"), format!("{to_ours}the words in the clear\n"), format!("{to_ours}{to_theirs}"), with_header]
+    {
+        assert!(!is_sealed_message(&forged) && !ours.sealed_to_these(&forged), "{forged}");
+    }
+    // A message sealed only to a passphrase, and one whose keys are hidden (the wildcard key ID), name no key here.
+    let mut to_passphrase =
+        MessageBuilder::from_bytes("", text.clone().into_bytes()).seipd_v1(StdRng::seed_from_u64(2), SymmetricKeyAlgorithm::AES256);
+    to_passphrase.encrypt_with_password(StringToKey::new_default(StdRng::seed_from_u64(3)), &Password::from("pass")).unwrap();
+    let to_passphrase = to_passphrase.to_armored_string(StdRng::seed_from_u64(4), ArmorOptions::default()).unwrap();
+    assert!(to_passphrase.starts_with("-----BEGIN PGP MESSAGE-----") && !is_sealed_message(&to_passphrase));
+    let mut hidden = MessageBuilder::from_bytes("", text.into_bytes()).seipd_v1(StdRng::seed_from_u64(5), SymmetricKeyAlgorithm::AES256);
+    hidden.encrypt_to_key_anonymous(StdRng::seed_from_u64(6), &SignedPublicKey::from(keys[0].clone()).public_subkeys[0]).unwrap();
+    let hidden = hidden.to_armored_string(StdRng::seed_from_u64(7), ArmorOptions::default()).unwrap();
+    assert!(!is_sealed_message(&hidden) && !ours.sealed_to_these(&hidden));
 }
 
 #[test]
@@ -370,13 +387,14 @@ fn a_key_unlocked_once_opens_many_and_holds_to_its_bound() {
     assert!(held.unlock("wrong passphrase!").unwrap_err().to_string().contains("doesn't unlock"));
     let unlocked = held.unlock("correct horse battery").unwrap();
     assert_eq!(unlocked.fingerprint(), made.fingerprint);
-    assert!(!format!("{unlocked:?}").contains("BEGIN"), "an unlocked key never reaches a log");
+    assert_eq!(format!("{unlocked:?}"), format!("Unlocked {{ fingerprint: {:?}, .. }}", made.fingerprint), "only its fingerprint reaches a log");
     let to = Recipients::parse(made.public.as_bytes()).unwrap();
     let text = layout([("message", Some("x".repeat(3000).as_str()))]).unwrap();
     for _ in 0..3 {
         let sealed = to.seal(&text, real_now()).unwrap();
         assert_eq!(unlocked.open(sealed.as_bytes(), 1 << 20).unwrap(), text);
         assert!(unlocked.open(sealed.as_bytes(), 1000).unwrap_err().to_string().contains("more than can be shown"));
+        assert_eq!(unlocked.open(sealed.as_bytes(), u64::MAX).unwrap(), text, "the largest bound is held to the crate's own");
     }
     let other = Recipients::parse(public(&secret(13, KeyVersion::V4)).as_bytes()).unwrap().seal(&text, real_now()).unwrap();
     assert!(unlocked.open(other.as_bytes(), 1 << 20).unwrap_err().to_string().contains("sealed to other keys"));

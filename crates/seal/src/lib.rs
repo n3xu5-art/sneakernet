@@ -365,7 +365,11 @@ fn dearmour(block: &str) -> Option<Vec<u8>> {
     (bytes.len() == characters.checked_mul(3)? / 4).then_some(bytes)
 }
 
-/// Whether `text` is a sealed message by its packets, not only its armour: one or more session keys encrypted to public keys, then one
+/// The first line of an armoured message, and the last.
+const MESSAGE_HEAD: &str = "-----BEGIN PGP MESSAGE-----";
+const MESSAGE_TAIL: &str = "-----END PGP MESSAGE-----";
+
+/// Whether `text` is a sealed message by its packets, not only its armour: exactly one armoured block, with no headers and nothing around it; one or more session keys encrypted to public keys, then one
 /// integrity-protected encrypted packet, and nothing else. An armoured message that holds its words in the clear (a literal or compressed
 /// packet) fails, so it never travels as if it were sealed. For what [`Recipients::seal`] writes, which names its keys: an envelope
 /// ([`envelope::seal`]) hides them (the wildcard key ID), so it is never one of these. From WebCraft's `crates/seal` (WC-37c), moved here.
@@ -376,8 +380,15 @@ pub fn is_sealed_message(text: &str) -> bool {
 /// Who each session key of a sealed message ([`is_sealed_message`]) is encrypted to: a key id, or a version 6 key's fingerprint, as bytes.
 fn session_keys(text: &str) -> Option<Vec<Vec<u8>>> {
     use pgp::packet::{Packet, PacketParser};
-    // The model's `sealed_ok` bounds the text first, where this is called; this bound is only so a stray call can't read without end.
+    // One armoured block and nothing else: no words before or after it, no second block, and no armour headers (a header could carry
+    // words in the clear). Only the base64 alphabet and line ends between the two lines. Found in reviewing SN-3a: rPGP's `Dearmor` reads
+    // the first block and keeps its headers, so this was WebCraft's `sealed_ok`, which every caller there ran first; it is checked here now.
     if text.len() > 1 << 20 {
+        return None;
+    }
+    let body = text.strip_prefix(MESSAGE_HEAD).and_then(|t| t.trim_end().strip_suffix(MESSAGE_TAIL))?;
+    let armour = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'\r' | b'\n');
+    if !(body.starts_with(['\r', '\n']) && body.bytes().all(armour)) {
         return None;
     }
     guard(|| {
@@ -517,15 +528,23 @@ impl Recipients {
     }
 
     /// Whether `message` is a sealed message ([`is_sealed_message`]) with a session key encrypted to one of these keys, or a part of one: so
-    /// one of them opens it, if it wasn't changed.
+    /// one of them opens it, if it wasn't changed. Only parts that can be encrypted to count.
     pub fn sealed_to_these(&self, message: &str) -> bool {
         let Some(to) = session_keys(message) else { return false };
+        // Only the parts this crate found it can encrypt to: a session key for a sign-only primary would name these keys, but none opens it
+        // (found in reviewing SN-3a).
         self.0.iter().any(|r| {
             let key = &r.key;
-            let mut ours = vec![key.primary_key.legacy_key_id().as_ref().to_vec(), key.primary_key.fingerprint().as_bytes().to_vec()];
-            for sub in &key.public_subkeys {
-                ours.push(sub.key.legacy_key_id().as_ref().to_vec());
-                ours.push(sub.key.fingerprint().as_bytes().to_vec());
+            let mut ours = Vec::new();
+            if r.able.1 {
+                ours.push(key.primary_key.legacy_key_id().as_ref().to_vec());
+                ours.push(key.primary_key.fingerprint().as_bytes().to_vec());
+            }
+            for (sub, able) in key.public_subkeys.iter().zip(&r.able.0) {
+                if *able {
+                    ours.push(sub.key.legacy_key_id().as_ref().to_vec());
+                    ours.push(sub.key.fingerprint().as_bytes().to_vec());
+                }
             }
             to.iter().any(|t| ours.contains(t))
         })

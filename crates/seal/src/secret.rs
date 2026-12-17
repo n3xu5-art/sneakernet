@@ -145,7 +145,9 @@ pub fn open(secret: &Secret, passphrase: &str, sealed: &[u8]) -> Result<String, 
 
 /// A key with its passphrase taken off every part, held only in memory, to open many messages with one unlocking ([`Secret::unlock`]):
 /// deriving the key from the passphrase takes a moment, and over hundreds of messages, minutes. rPGP wipes its secret parameters when it is
-/// let go. From WebCraft's `crates/offline` (WC-37c `open_tips`), moved here so the sidecar keeps no key code of its own.
+/// let go, **best effort**: the key is moved on its way here, and a move can leave a copy on the stack that nothing wipes (found in reviewing
+/// SN-3a). The primary key, the signing key, is unlocked too, so the passphrase is
+/// known to unlock every part; it is held only as long as this is. From WebCraft's `crates/offline` (WC-37c `open_tips`), moved here so the sidecar keeps no key code of its own.
 pub struct Unlocked {
     key: SignedSecretKey,
     fingerprint: String,
