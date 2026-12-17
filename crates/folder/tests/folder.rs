@@ -311,3 +311,24 @@ fn a_name_with_control_characters_is_shown_without_them() {
     assert_eq!(skipped.len(), 1);
     assert!(!skipped[0].name.chars().any(char::is_control), "{:?}", skipped[0].name);
 }
+
+#[cfg(unix)]
+#[test]
+fn plain_reading_refuses_links_pipes_and_too_much() {
+    use sneakernet_folder::plain::{PlainError, read_file, real_folder, write_new};
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let file = dir.join("a");
+    write_new(&file, b"four").unwrap();
+    assert_eq!(write_new(&file, b"again").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(read_file(&file, 4).unwrap().as_deref(), Some(&b"four"[..]));
+    assert_eq!(read_file(&file, 3), Err(PlainError::TooBig));
+    assert_eq!(read_file(&dir.join("missing"), 4), Ok(None));
+    std::os::unix::fs::symlink(&file, dir.join("link")).unwrap();
+    assert_eq!(read_file(&dir.join("link"), 4), Err(PlainError::NotPlain));
+    assert_eq!(read_file(&dir, 4), Err(PlainError::NotPlain));
+    std::os::unix::fs::symlink(&dir, dir.join("dirlink")).unwrap();
+    assert!(real_folder(&dir));
+    assert!(!real_folder(&dir.join("dirlink")));
+    assert!(!real_folder(&file));
+}

@@ -169,6 +169,13 @@ isn't a plain file, and never more than `cap + 1` bytes of one are read.
 `take` never deletes, renames or changes a file: a drop is shared, and what one person took is for the next to take too. Deciding what a
 person has already seen belongs to the tool above it.
 
+### 3.3a Plain files
+
+The reading of §3.3 is also offered on its own, as `sneakernet_folder::plain`, for tools that read other files from a folder someone
+else may have written (WebCraft's parcel is the first; SN-3a): `read_file(path, max)` reads a regular file judged twice as above, at
+most `max` bytes, or gives `None` when nothing is there and `PlainError` (not a plain file, unreadable, too big) otherwise;
+`write_new(path, bytes)` writes only a file that isn't there yet; `real_folder(dir)` says whether `dir` is a folder and not a link.
+
 ### 3.4 README.txt
 
 Exactly this text (also `sneakernet_folder::README`; a test checks that it is plain ASCII and says what matters):

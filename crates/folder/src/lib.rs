@@ -12,13 +12,14 @@
 //! Nothing here ever deletes a file: a drop is shared, and what is taken stays for the next person.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::todo, clippy::unimplemented)]
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 use sneakernet_bundle::Bundle;
 use thiserror::Error;
+
+use plain::{real_folder, write_new};
 
 /// The text of `README.txt`, written when a folder is first used. `SPEC.md` §3 quotes it.
 pub const README: &str = "\
@@ -138,61 +139,87 @@ fn read_one(path: &Path, name: &str, cap: usize) -> Result<Bundle, String> {
     let Some(stem) = name.strip_suffix(EXTENSION) else {
         return Err("isn't named like a bundle (<sha256>.bundle).".to_owned());
     };
-    let bytes = read_file(path, cap as u64)?;
+    let bytes = match plain::read_file(path, cap as u64) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err("can't be read.".to_owned()),
+        Err(plain::PlainError::TooBig) => return Err("is larger than this folder allows.".to_owned()),
+        Err(why) => return Err(why.to_string()),
+    };
     if stem != sha256_hex(&bytes) {
         return Err("isn't named for what it holds, so it has been changed or isn't a bundle.".to_owned());
     }
     Bundle::decode(&bytes, cap).map_err(|refused| refused.to_string())
 }
 
-/// Opens a file that isn't a link and won't wait, as a FIFO would: `O_NOFOLLOW`, so a link swapped in after it was looked at is refused too.
-///
-/// From WebCraft's `crates/parcel/src/lib.rs` (`open_plain`), moved here (`docs/design/SNEAKERNET.md` §7).
-#[cfg(unix)]
-fn open_plain(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
-}
+/// Reading and writing files that someone else may have put in the way: the hostile-folder reading WebCraft's parcel had
+/// (`crates/parcel/src/lib.rs`), moved here so WebCraft and [`take`] share one copy (n3xu5-rs `docs/design/SNEAKERNET.md` §7).
+pub mod plain {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::{Read as _, Write as _};
+    use std::path::Path;
 
-#[cfg(not(unix))]
-fn open_plain(path: &Path) -> std::io::Result<File> {
-    File::open(path)
-}
+    use thiserror::Error;
 
-/// Reads a plain file of at most `max` bytes that isn't a link.
-///
-/// From WebCraft's `crates/parcel/src/lib.rs` (`read_file`), moved here (`docs/design/SNEAKERNET.md` §7); it returns a plain sentence
-/// instead of an error type, and the file being absent is an error, since the caller just listed it.
-fn read_file(path: &Path, max: u64) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "can't be read.".to_owned())?;
-    if !meta.is_file() {
-        return Err("isn't a plain file (a link, a folder or a pipe is never followed).".to_owned());
+    /// Why [`read_file`] read nothing. Each says what is wrong in words, without the file's name, which the caller adds.
+    #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+    pub enum PlainError {
+        /// A link, a folder, a pipe or a device: never followed and never read.
+        #[error("isn't a plain file (a link, a folder or a pipe is never followed).")]
+        NotPlain,
+        /// The system wouldn't open or read it.
+        #[error("can't be read.")]
+        Unreadable,
+        /// More than the caller's cap.
+        #[error("is larger than it may be.")]
+        TooBig,
     }
-    // Judged again by what was opened, so nothing put in its place since is read.
-    let file = open_plain(path).map_err(|_| "can't be read (a link is never followed).".to_owned())?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err("isn't a plain file (a link, a folder or a pipe is never followed).".to_owned());
-    }
-    let mut bytes = Vec::new();
-    file.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(|_| "can't be read.".to_owned())?;
-    if bytes.len() as u64 > max {
-        return Err("is larger than this folder allows.".to_owned());
-    }
-    Ok(bytes)
-}
 
-/// Writes a file that must not be there yet, so nothing in the way (a link, a file left behind) is followed or written over.
-///
-/// From WebCraft's `crates/parcel/src/lib.rs` (`write_new`), moved here; the error is the system's, so callers can tell "already there".
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    OpenOptions::new().write(true).create_new(true).open(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-}
+    /// Opens a file that isn't a link and won't wait, as a FIFO would: `O_NOFOLLOW`, so a link swapped in after it was looked at is
+    /// refused too.
+    #[cfg(unix)]
+    fn open_plain(path: &Path) -> std::io::Result<File> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+    }
 
-/// Whether `dir` is a folder of its own, not a link to one.
-///
-/// From WebCraft's `crates/parcel/src/lib.rs` (`real_folder`), moved here.
-fn real_folder(dir: &Path) -> bool {
-    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+    #[cfg(not(unix))]
+    fn open_plain(path: &Path) -> std::io::Result<File> {
+        File::open(path)
+    }
+
+    /// Reads a plain file of at most `max` bytes that isn't a link: judged by `lstat`, then again by what was opened, so nothing put in
+    /// its place since is read, and never more than `max + 1` bytes of it. `Ok(None)` when there is nothing at `path`.
+    pub fn read_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>, PlainError> {
+        let meta = match fs::symlink_metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(PlainError::Unreadable),
+        };
+        if !meta.is_file() {
+            return Err(PlainError::NotPlain);
+        }
+        let file = open_plain(path).map_err(|_| PlainError::NotPlain)?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(PlainError::NotPlain);
+        }
+        let mut bytes = Vec::new();
+        file.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(|_| PlainError::Unreadable)?;
+        if bytes.len() as u64 > max {
+            return Err(PlainError::TooBig);
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Writes a file that must not be there yet, so nothing in the way (a link, a file left behind) is followed or written over. The
+    /// error is the system's, so a caller can tell "already there" (`AlreadyExists`).
+    pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        OpenOptions::new().write(true).create_new(true).open(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+    }
+
+    /// Whether `dir` is a folder of its own, not a link to one.
+    pub fn real_folder(dir: &Path) -> bool {
+        fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+    }
 }
 
 /// Makes `dir` if it isn't there; if it is, it must be a folder of its own.
