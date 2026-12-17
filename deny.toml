@@ -27,12 +27,23 @@ ignore = [
 version = 2
 allow = [
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib",
-    # A public-domain dedication, with no conditions: bitcoin_hashes and its two helpers, which `ur` (the QR bearer, SN-2a) uses for its checksums.
-    "CC0-1.0",
-    # A permissive licence of the same kind as MIT: minicbor, which `ur` reads and writes its parts with.
-    "BlueOak-1.0.0",
 ]
 confidence-threshold = 0.9
+
+# Allowed for the crates that need them only, never in general (C, reviewing SN-2a). Both come with `ur`, the QR bearer's Uniform Resources:
+# bitcoin_hashes and its helpers under CC0-1.0 (a public-domain dedication), minicbor under BlueOak-1.0.0 (permissive, as MIT is).
+[[licenses.exceptions]]
+crate = "bitcoin_hashes"
+allow = ["CC0-1.0"]
+[[licenses.exceptions]]
+crate = "bitcoin-internals"
+allow = ["CC0-1.0"]
+[[licenses.exceptions]]
+crate = "bitcoin-consensus-encoding"
+allow = ["CC0-1.0"]
+[[licenses.exceptions]]
+crate = "minicbor"
+allow = ["BlueOak-1.0.0"]
 
 [bans]
 multiple-versions = "warn"
