@@ -21,6 +21,20 @@ jobs:
       - name: just check
         run: just check
 
+  trial:
+    # `sn` between three rootless Podman containers with no network (scripts/trial.sh). Podman is on the ubuntu runners.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - name: podman version
+        run: podman --version
+      - name: just trial
+        run: just trial
+
   fuzz:
     # Ten minutes of the decode target, on main only.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

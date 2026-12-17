@@ -10,6 +10,10 @@ check:
     cargo deny check
     scripts/no-network.sh
 
+# The trial of `sn`: Alice, Bob and Carol in rootless Podman containers with no network, a stick between them (needs Podman).
+trial:
+    scripts/trial.sh
+
 # The fuzz target for 10 minutes (needs nightly and cargo-fuzz). CI runs this on main.
 fuzz seconds="600":
     # The host target named, since a prebuilt cargo-fuzz otherwise builds for the target it was built for (musl in CI).
