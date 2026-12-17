@@ -190,44 +190,56 @@ To leave something for someone, tell `sn` to send to this folder. You don't need
 ## 4. The envelope
 
 A bundle's payload is one **envelope**: a binary OpenPGP message (RFC 9580). `sneakernet-seal` with its `secret` feature writes and
-reads it (`envelope::seal`, `envelope::open`). The why is n3xu5-rs `docs/design/SNEAKERNET.md` §5.2.
+reads it (`envelope::seal`, `envelope::open`). The why is n3xu5-rs `docs/design/SNEAKERNET.md` §5.2; what changed from the design in the
+review of SN-1b is said where it applies.
 
 ### 4.1 Layout
 
 ```
-PKESK v3, key ID 0 (wildcard)     one for each recipient, and one for the sender's own key
-PKESK v3, key ID 0 (wildcard)     ...
-SEIPD v1, AES-256                 integrity-protected (MDC)
+PKESK v3, key ID 0 (wildcard)     always 9, in random order: one for each recipient, one for the sender's own key,
+PKESK v3, key ID 0 (wildcard)     and the rest to throwaway Curve25519 keys whose secrets are dropped at once
+...
+SEIPD v1, AES-256                 integrity-protected (MDC); partial lengths, chunk size chosen by the padding (4.3)
   One-Pass Signature              the sender's primary key, SHA-256, binary
   Literal Data                    no file name, no date; the inner part
   Signature
 ```
 
-Nothing is compressed. Version 1 integrity protection and version 4 keys are what GnuPG 2.4 reads; version 2 (AEAD) follows the watch
-list (design §6).
+Every key sealed to must encrypt with **Curve25519** (ECDH, the kind version 4 keys made here and by GnuPG's defaults have), so that all
+nine packets are the same kind and length and a carrier can tell neither whose keys open it nor how many. A key of another kind (RSA, NIST
+curves) is refused with a message saying so. Nothing is compressed. Version 1 integrity protection and version 4 keys are what GnuPG 2.4
+reads; version 2 (AEAD) follows the watch list (design §6).
 
 ### 4.2 The inner part
 
-One CBOR map with text keys, in this order, and nothing after it:
+One CBOR map with text keys, in this order, written one way only (RFC 8949 §4.2.1 deterministic encoding: shortest lengths, definite
+lengths), and nothing after it:
 
 | Key | Type | Rule |
 |---|---|---|
 | `v` | unsigned | `1` |
 | `app` | text | What it is for: 1 to 64 characters, a lowercase letter, then lowercase letters, digits, `.` and `-` |
 | `id` | bytes (16) | Random; the reader's seen-set refuses it a second time |
-| `to` | array of bytes (20 or 32) | The fingerprint of every key it was sealed to, the sender's own among them; 1 to 9 |
+| `to` | array of bytes (20 or 32) | The fingerprint of every key it was sealed to, the sender's own among them; 1 to 9, none twice |
 | `reply` | text, optional | A mailbox to reply to: 1 to 64 printable ASCII characters |
 | `re` | bytes (16), optional | The `id` this answers |
 | `body` | bytes | What it carries |
 | `pad` | bytes, optional | Zeros; written by `seal`, may be absent from what other programs write |
 
-A reader refuses a map with any other key, a key twice, a value of another type or outside its rule, or anything after the map.
+A reader refuses anything else: another key, a key twice, a value of another type or outside its rule, another order, a longer encoding,
+or anything after the map. (The time it was written is the signature's, not a field: the design had both.)
 
 ### 4.3 Padding
 
 `pad` is sized so that the **whole message** is exactly one of these many bytes: 1, 2, 4, 8, 16, 32, 64, 128, 256 and 512 KiB, 1 MiB,
-then each MiB from 2 to 15. The size then says little about the body and nothing about how many keys it was sealed to (unless they push
-it over a step). The largest is 15 MiB, so its bundle fits a folder's 16 MiB. A radio carries envelopes of 32 KiB or less.
+then each MiB from 2 to 15 (the design had doubling only to 64 KiB, and 16 MiB; 15 is the largest whose bundle fits a folder's 16 MiB). A
+radio carries envelopes of 32 KiB or less. With the nine packets of 4.1, the size says nothing of how many it is for; it says which step
+the body falls in.
+
+Where a packet's length header grows by a byte, one more byte of `pad` adds two, so a length can be out of reach for one chunk size.
+`seal` steps towards the length, tries every `pad` within 32 of where it lands, then the chunk sizes 512 KiB (rPGP's own), 512, 2048 and
+8192 bytes in turn, then the next step: always bounded. The chunk size shows to a carrier; it is other than 512 KiB only when the
+search had to fall back, which is rare and says little.
 
 ### 4.4 Opening
 
@@ -236,22 +248,26 @@ In order, and the first that fails is the answer:
 | Check | Refused as |
 |---|---|
 | No larger than 15 MiB | `TooBig` |
-| One of the reader's keys opens it (each key is tried against every session key) | `NotForYou` |
-| It reads whole, its integrity check passes, and what it says once opened is at most 16 MiB | `Damaged` (or `TooBig`) |
-| Exactly one signature, binary or text, with a creation time | `NotSigned` |
-| A contact's primary key, or a signing subkey of theirs, made it | `UnknownSigner` |
-| That key wasn't revoked, and was valid when it signed | `SignerUnusable` |
-| The inner part follows §4.2 | `BadInner` |
-| `to` names the key that opened it | `NotAddressedToYou` |
+| One of the reader's keys opens it whole, integrity check included (each key is tried against every packet) | `NotForYou` |
+| It reads whole, and what it says once opened is at most 16 MiB | `Damaged` (or `TooBig`) |
+| Exactly one signature: binary (a text signature treats line ends as one, so it would cover more than one inner part), SHA-256 or stronger, with a creation time, not past its own expiry | `NotSigned` |
+| A contact's key made it | `UnknownSigner` |
+| Exactly one contact's key that **may sign** made it: a primary key whose self-signature (the newest by then, or the newest there is) says it signs, or a subkey bound for signing that signs back that it belongs to the key (RFC 9580 §5.2.1); unrevoked; not expired at the time the signature claims. Someone who binds another's key to theirs can't sign back with it, so the claim never counts. | `SignerUnusable` (or `UnknownSigner` if two could) |
+| The inner part follows 4.2 | `BadInner` |
+| `to` names the key that opened it, and the signer's | `NotAddressedToYou` |
 | Its `id` hasn't been seen | `Seen` |
 | Its `app` is one the reader knows | `UnknownApp` |
 
-What GnuPG writes with `gpg --throw-keyids --sign --encrypt` (compressed, as it does) opens, and GnuPG opens what `seal` writes and finds
-the signature good. The test `gnupg_reads_envelopes_and_envelopes_read_gnupg` runs both, and a key GnuPG made and then revoked, on every
-check.
+rPGP checks the integrity as it decrypts, so an envelope changed on the way reads as `NotForYou`, not `Damaged`. Expiry is judged at the
+time the signature claims, which the signer sets: the holder of an expired key can date a signature back. A revocation counts whatever the
+date.
+
+What GnuPG writes with `gpg --throw-keyids --sign --encrypt` (compressed, as it does) opens, and GnuPG opens what `seal` writes, holding
+only the recipient's secret key, and finds the signature good. The test `gnupg_reads_envelopes_and_envelopes_read_gnupg` runs both, a
+signing subkey GnuPG made, a NIST key refused for sealing, and a key GnuPG made and then revoked, on every check.
 
 ### 4.5 Keys
 
 `secret::make_key` makes version 4 keys: Ed25519 to certify and sign, a Curve25519 subkey to encrypt to, each part protected with the
-passphrase (AES-256, iterated and salted SHA-256). Keys GnuPG makes or exports work too. **Not post-quantum** (design §6): the opt-in
-post-quantum keys are queue row 78.
+passphrase (AES-256, iterated and salted SHA-256). Keys GnuPG makes with its defaults work too. **Not post-quantum** (design §6): the
+opt-in post-quantum keys are queue row 78, and will need their own packet kind in 4.1.
