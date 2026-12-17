@@ -43,7 +43,7 @@ pub fn run(ctx: &mut Context<'_>, command: Command) -> Result<(), Refusal> {
         Command::Qr { what } => crate::qrcmd::run(ctx, what),
         Command::Contact { what: ContactCommand::Add { contact, card, yes } } => contact_add(ctx, &contact, &card, yes),
         Command::Contacts => contacts(ctx),
-        Command::Send { to, on, files, passphrase_file } => send(ctx, &to, &on, &files, passphrase_file.as_deref()),
+        Command::Send { to, on, drop, files, passphrase_file } => send(ctx, &to, &on, drop, &files, passphrase_file.as_deref()),
         Command::Take { folder, keep, passphrase_file } => take(ctx, &folder, keep, passphrase_file.as_deref()),
     }
 }
@@ -254,7 +254,7 @@ fn decode_files(body: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
     (encode_files(&files) == body).then_some(files)
 }
 
-fn send(ctx: &mut Context<'_>, to: &[String], on: &Path, files: &[PathBuf], file: Option<&Path>) -> Result<(), Refusal> {
+fn send(ctx: &mut Context<'_>, to: &[String], on: &Path, blind: bool, files: &[PathBuf], file: Option<&Path>) -> Result<(), Refusal> {
     if !ctx.store.exists("me.key") {
         return no_key();
     }
@@ -299,7 +299,8 @@ fn send(ctx: &mut Context<'_>, to: &[String], on: &Path, files: &[PathBuf], file
         let mut header = Header::new("files").ok_or_else(|| Refusal("The files couldn't be labelled.".to_owned()))?;
         header.reply = reply.map(|m| m.to_string());
         let sealed = envelope::seal(&body, &header, &key, &their, now).map_err(|e| Refusal(format!("Nothing was sent to {}. {e}", person.name)))?;
-        let bundle = Bundle::new(&person.card.mailbox, sealed, DEFAULT_LIFETIME, true)
+        let destination = if blind { Mailbox::BLIND } else { person.card.mailbox };
+        let bundle = Bundle::new(&destination, sealed, DEFAULT_LIFETIME, true)
             .map_err(|e| Refusal(format!("Nothing was sent to {}. The bundle couldn't be made: {e}", person.name)))?;
         bundles.push((person.name.clone(), bundle));
     }
@@ -309,8 +310,14 @@ fn send(ctx: &mut Context<'_>, to: &[String], on: &Path, files: &[PathBuf], file
         sizes.push(bundle.encode().len());
     }
     let list = sizes.iter().map(|s| format!("{s} bytes")).collect::<Vec<_>>().join(", ");
-    ctx.say(&format!("Put {} {} on the stick, one for each person: {list}.", sizes.len(), if sizes.len() == 1 { "bundle" } else { "bundles" }));
-    ctx.say("Each is sealed to one person only, so nobody who picks the stick up can tell who it is for.");
+    let noun = if sizes.len() == 1 { "bundle" } else { "bundles" };
+    ctx.say(&format!("Put {} {noun} on the stick, one for each person: {list}.", sizes.len()));
+    if blind {
+        ctx.say("They are addressed to the shared drop, not to anyone's mailbox, so whoever finds the stick can't tell whom they are for.");
+        ctx.say("Each person who reads from the drop tries every bundle there, and only the person a bundle was sealed to can open it.");
+    } else {
+        ctx.say("Each is sealed to one person only, so nobody who picks the stick up can tell who it is for.");
+    }
     if !ctx.store.exists("said-signature") {
         ctx.say("Said once: your signature proves to the person you sent it to that it was you who sent it, and it would prove that to anyone they show it to.");
         ctx.store.write("said-signature", b"said\n")?;

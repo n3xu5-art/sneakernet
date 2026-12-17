@@ -87,6 +87,9 @@ pub enum Command {
         /// The folder to put the bundles in (the stick).
         #[arg(long)]
         on: PathBuf,
+        /// Address each bundle to the shared drop, not to a mailbox, so that the stick says nothing of whom the bundles are for.
+        #[arg(long)]
+        drop: bool,
         /// A file to send, by its base name only.
         #[arg(required = true)]
         files: Vec<PathBuf>,
