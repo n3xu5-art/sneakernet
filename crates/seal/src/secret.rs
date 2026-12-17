@@ -28,6 +28,8 @@ pub const MIN_PASSPHRASE: usize = 12;
 /// The most bytes of a message opened, and of what it says once opened: a message can say far more than it is long, when it is compressed.
 const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 const MAX_OPENED: u64 = 16 * 1024 * 1024;
+/// How much room is made up front for what a message says, so growing the buffer rarely leaves a copy behind.
+const ROOM: u64 = 1024 * 1024 + 1;
 
 /// A key made here: its secret part, armoured and passphrase-protected, its public part, and its fingerprint.
 pub struct Made {
@@ -138,19 +140,73 @@ pub fn read_secret(armoured: &str, passphrase: &str) -> Result<Secret, SecretErr
 
 /// Opens a sealed message with `secret`, whichever of its parts it was sealed to, and gives what it says.
 pub fn open(secret: &Secret, passphrase: &str, sealed: &[u8]) -> Result<String, SecretError> {
+    opened(&secret.key, &Password::from(passphrase), sealed, MAX_OPENED)
+}
+
+/// A key with its passphrase taken off every part, held only in memory, to open many messages with one unlocking ([`Secret::unlock`]):
+/// deriving the key from the passphrase takes a moment, and over hundreds of messages, minutes. rPGP wipes its secret parameters when it is
+/// let go. From WebCraft's `crates/offline` (WC-37c `open_tips`), moved here so the sidecar keeps no key code of its own.
+pub struct Unlocked {
+    key: SignedSecretKey,
+    fingerprint: String,
+}
+
+impl std::fmt::Debug for Unlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Unlocked").field("fingerprint", &self.fingerprint).finish_non_exhaustive()
+    }
+}
+
+impl Secret {
+    /// The key unlocked by `passphrase`, every part of it; refused unless the passphrase unlocks all of it.
+    pub fn unlock(&self, passphrase: &str) -> Result<Unlocked, SecretError> {
+        let unlocked = guard(|| {
+            let password = Password::from(passphrase);
+            let mut key = self.key.clone();
+            key.primary_key.remove_password(&password).ok()?;
+            for sub in &mut key.secret_subkeys {
+                sub.key.remove_password(&password).ok()?;
+            }
+            Some(key)
+        })
+        .flatten();
+        match unlocked {
+            Some(key) => Ok(Unlocked { key, fingerprint: self.fingerprint.clone() }),
+            None => fail("The passphrase doesn't unlock all of that key."),
+        }
+    }
+}
+
+impl Unlocked {
+    /// The key's fingerprint, in 40 hex digits.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// Opens a sealed message as [`open`] does, to at most `most` bytes of what it says (and never more than [`open`] would): a caller that
+    /// knows what it expects, such as a tip from a form, gives a smaller bound, so a message made to fill memory is refused.
+    pub fn open(&self, sealed: &[u8], most: u64) -> Result<String, SecretError> {
+        opened(&self.key, &Password::empty(), sealed, most.min(MAX_OPENED))
+    }
+}
+
+/// Opens `sealed` with `key`, to at most `most` bytes of text. What it reads goes into a buffer wiped when it is let go, made large enough
+/// up front (to a mebibyte) that growing it rarely leaves a copy behind; rPGP's own buffers are not wiped, so wiping is best effort.
+fn opened(key: &SignedSecretKey, password: &Password, sealed: &[u8], most: u64) -> Result<String, SecretError> {
     if sealed.len() > MAX_MESSAGE {
         return fail("That message is too large to open here.");
     }
     let opened = guard(|| {
         let (message, _) = Message::from_armor(BufReader::new(sealed)).ok()?;
-        let message = message.decrypt(&Password::from(passphrase), &secret.key).ok()?;
+        let message = message.decrypt(password, key).ok()?;
         let message = if message.is_compressed() { message.decompress().ok()? } else { message };
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::Read::take(message, MAX_OPENED + 1), &mut bytes).ok()?;
-        if bytes.len() as u64 > MAX_OPENED {
+        let room = usize::try_from(most.saturating_add(1).min(ROOM)).unwrap_or(0);
+        let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(room));
+        std::io::Read::read_to_end(&mut std::io::Read::take(message, most.saturating_add(1)), &mut bytes).ok()?;
+        if bytes.len() as u64 > most {
             return Some(Err(()));
         }
-        Some(String::from_utf8(bytes).map_err(|_| ()))
+        Some(String::from_utf8(std::mem::take(&mut *bytes)).map_err(|e| zeroize::Zeroize::zeroize(&mut e.into_bytes())))
     })
     .flatten();
     match opened {

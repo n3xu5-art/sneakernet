@@ -365,6 +365,52 @@ fn dearmour(block: &str) -> Option<Vec<u8>> {
     (bytes.len() == characters.checked_mul(3)? / 4).then_some(bytes)
 }
 
+/// Whether `text` is a sealed message by its packets, not only its armour: one or more session keys encrypted to public keys, then one
+/// integrity-protected encrypted packet, and nothing else. An armoured message that holds its words in the clear (a literal or compressed
+/// packet) fails, so it never travels as if it were sealed. For what [`Recipients::seal`] writes, which names its keys: an envelope
+/// ([`envelope::seal`]) hides them (the wildcard key ID), so it is never one of these. From WebCraft's `crates/seal` (WC-37c), moved here.
+pub fn is_sealed_message(text: &str) -> bool {
+    session_keys(text).is_some()
+}
+
+/// Who each session key of a sealed message ([`is_sealed_message`]) is encrypted to: a key id, or a version 6 key's fingerprint, as bytes.
+fn session_keys(text: &str) -> Option<Vec<Vec<u8>>> {
+    use pgp::packet::{Packet, PacketParser};
+    // The model's `sealed_ok` bounds the text first, where this is called; this bound is only so a stray call can't read without end.
+    if text.len() > 1 << 20 {
+        return None;
+    }
+    guard(|| {
+        let mut armour = Dearmor::new(text.as_bytes());
+        let mut bytes = Vec::new();
+        armour.read_to_end(&mut bytes).ok()?;
+        if armour.typ != Some(BlockType::Message) {
+            return None;
+        }
+        let mut keys = Vec::new();
+        let mut sealed = false;
+        for packet in PacketParser::new(bytes.as_slice()) {
+            match packet.ok()? {
+                Packet::PublicKeyEncryptedSessionKey(key) if !sealed => {
+                    let to = match key.fingerprint() {
+                        Ok(Some(fingerprint)) => fingerprint.as_bytes().to_vec(),
+                        _ => key.id().ok()?.as_ref().to_vec(),
+                    };
+                    // A wildcard (anonymous) recipient names no key; sealing here never makes one.
+                    if to.iter().all(|b| *b == 0) {
+                        return None;
+                    }
+                    keys.push(to);
+                }
+                Packet::SymEncryptedProtectedData(_) if !keys.is_empty() && !sealed => sealed = true,
+                _ => return None,
+            }
+        }
+        sealed.then_some(keys)
+    })
+    .flatten()
+}
+
 /// The tag of every packet of `bytes`, from the headers alone (RFC 9580 §4.2). `None` unless they end exactly where `bytes` does; a length that is
 /// partial or not given belongs to a message, never to a key.
 fn packet_tags(mut bytes: &[u8]) -> Option<Vec<u8>> {
@@ -468,6 +514,21 @@ impl Recipients {
 
     pub fn keys(&self) -> &[Recipient] {
         &self.0
+    }
+
+    /// Whether `message` is a sealed message ([`is_sealed_message`]) with a session key encrypted to one of these keys, or a part of one: so
+    /// one of them opens it, if it wasn't changed.
+    pub fn sealed_to_these(&self, message: &str) -> bool {
+        let Some(to) = session_keys(message) else { return false };
+        self.0.iter().any(|r| {
+            let key = &r.key;
+            let mut ours = vec![key.primary_key.legacy_key_id().as_ref().to_vec(), key.primary_key.fingerprint().as_bytes().to_vec()];
+            for sub in &key.public_subkeys {
+                ours.push(sub.key.legacy_key_id().as_ref().to_vec());
+                ours.push(sub.key.fingerprint().as_bytes().to_vec());
+            }
+            to.iter().any(|t| ours.contains(t))
+        })
     }
 
     /// The key `fingerprint` of these, alone: what a key's own test is sealed to, so that only it can open it.

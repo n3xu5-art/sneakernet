@@ -341,3 +341,48 @@ fn contacts_hold_more_keys_than_a_letter_goes_to() {
     assert_eq!(crate::envelope::sealable(&contacts, now), Err(crate::envelope::SendFault::Recipients));
     assert_eq!(crate::envelope::sealable(&Recipients::parse_binary(&keys[0]).unwrap(), now), Ok(()));
 }
+
+#[test]
+fn a_sealed_message_is_known_by_its_packets_and_its_keys_by_their_ids() {
+    let keys = [secret(11, KeyVersion::V4), secret(12, KeyVersion::V6)];
+    let ours = Recipients::parse(public(&keys[0]).as_bytes()).unwrap();
+    let theirs = Recipients::parse(public(&keys[1]).as_bytes()).unwrap();
+    let now = real_now();
+    let text = layout([("message", Some("hello"))]).unwrap();
+    let to_ours = ours.seal(&text, now).unwrap();
+    let to_theirs = theirs.seal(&text, now).unwrap();
+    assert!(is_sealed_message(&to_ours) && is_sealed_message(&to_theirs));
+    assert!(ours.sealed_to_these(&to_ours) && !ours.sealed_to_these(&to_theirs));
+    assert!(theirs.sealed_to_these(&to_theirs) && !theirs.sealed_to_these(&to_ours));
+    // Words in the clear under a message's armour are not a sealed message, and neither is a key.
+    let clear =
+        MessageBuilder::from_bytes("", text.clone().into_bytes()).to_armored_string(StdRng::seed_from_u64(1), ArmorOptions::default()).unwrap();
+    assert!(clear.starts_with("-----BEGIN PGP MESSAGE-----") && !is_sealed_message(&clear) && !ours.sealed_to_these(&clear));
+    assert!(!is_sealed_message(&public(&keys[0])) && !is_sealed_message("") && !is_sealed_message(&to_ours[..to_ours.len() / 2]));
+}
+
+#[test]
+#[cfg(feature = "secret")]
+fn a_key_unlocked_once_opens_many_and_holds_to_its_bound() {
+    use crate::secret::{make_key, read_secret};
+    let made = make_key("Letters 2027", "correct horse battery").unwrap();
+    let held = read_secret(&made.secret, "correct horse battery").unwrap();
+    assert!(held.unlock("wrong passphrase!").unwrap_err().to_string().contains("doesn't unlock"));
+    let unlocked = held.unlock("correct horse battery").unwrap();
+    assert_eq!(unlocked.fingerprint(), made.fingerprint);
+    assert!(!format!("{unlocked:?}").contains("BEGIN"), "an unlocked key never reaches a log");
+    let to = Recipients::parse(made.public.as_bytes()).unwrap();
+    let text = layout([("message", Some("x".repeat(3000).as_str()))]).unwrap();
+    for _ in 0..3 {
+        let sealed = to.seal(&text, real_now()).unwrap();
+        assert_eq!(unlocked.open(sealed.as_bytes(), 1 << 20).unwrap(), text);
+        assert!(unlocked.open(sealed.as_bytes(), 1000).unwrap_err().to_string().contains("more than can be shown"));
+    }
+    let other = Recipients::parse(public(&secret(13, KeyVersion::V4)).as_bytes()).unwrap().seal(&text, real_now()).unwrap();
+    assert!(unlocked.open(other.as_bytes(), 1 << 20).unwrap_err().to_string().contains("sealed to other keys"));
+}
+
+/// A minute from now: keys made in a test are made now, and a key can't seal before it was made.
+fn real_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)) + 60
+}
