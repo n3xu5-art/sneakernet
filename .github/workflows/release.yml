@@ -19,7 +19,7 @@ permissions:
 jobs:
   build:
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
@@ -36,6 +36,9 @@ jobs:
             os: macos-15
             runs: true
     runs-on: ${{ matrix.os }}
+    # GitHub's macOS runners are sometimes out of capacity; a release then ships Linux only and
+    # the macOS archives follow by re-running this workflow on the tag.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
