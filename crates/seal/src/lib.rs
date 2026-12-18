@@ -486,13 +486,23 @@ impl Recipients {
         Self::from_blocks(vec![bytes.to_vec()], MAX_KEYS, KeysFault::TooMany)
     }
 
-    /// Reads a set of contacts as [`Recipients::parse_binary`] does, but up to [`MAX_CONTACTS`]: what [`envelope::open`] checks a signature
-    /// against. Not for sealing to: [`envelope::seal`] takes at most [`MAX_KEYS`].
-    pub fn parse_contacts(bytes: &[u8]) -> Result<Self, KeysFault> {
-        if guard(|| craft_openpgp::secret::holds_secret(bytes)).unwrap_or(true) {
+    /// Reads a set of contacts, each key as [`Recipients::parse_binary`] reads one, 1 to [`MAX_CONTACTS`] keys: what [`envelope::open`]
+    /// checks a signature against. Not for sealing to: [`envelope::seal`] takes at most [`MAX_KEYS`].
+    ///
+    /// Each contact's key is given apart and read on its own: craft-openpgp reads at most 16 keys from one block, so the set read as one was
+    /// refused from the 17th contact on (found in reviewing the move to craft-libs).
+    pub fn parse_contacts<'a>(keys: impl IntoIterator<Item = &'a [u8]>) -> Result<Self, KeysFault> {
+        let keys: Vec<&[u8]> = keys.into_iter().take(MAX_CONTACTS.saturating_add(1)).collect();
+        if keys.len() > MAX_CONTACTS {
+            return Err(KeysFault::TooManyContacts);
+        }
+        if keys.is_empty() {
+            return Err(KeysFault::Unreadable);
+        }
+        if keys.iter().any(|key| guard(|| craft_openpgp::secret::holds_secret(key)).unwrap_or(true)) {
             return Err(KeysFault::Secret);
         }
-        Self::from_blocks(vec![bytes.to_vec()], MAX_CONTACTS, KeysFault::TooManyContacts)
+        Self::from_blocks(keys.into_iter().map(<[u8]>::to_vec).collect(), MAX_CONTACTS, KeysFault::TooManyContacts)
     }
 
     /// The keys of blocks of binary key packets, 1 to `cap` in all.

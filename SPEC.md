@@ -384,7 +384,7 @@ refusal, and 2 on a mistake in the arguments. A key is never shown without "Not 
   the user has contacts or none; one that opens but was signed by someone who isn't a contact is refused, as a mailbox bundle is. What the folder crate skipped is listed.
   The exit status is 1 if any bundle meant for the user was refused.
 
-`take` opens against all the contacts at once (`Recipients::parse_contacts`, up to `MAX_CONTACTS`, 1024). Opening against them eight at a
+`take` opens against all the contacts at once (`Recipients::parse_contacts`, up to `MAX_CONTACTS`, 1024, each contact's key read on its own: read as one block, craft-openpgp stops at 16). Opening against them eight at a
 time, as first built, let one contact's false claim to another's key, in an earlier eight, get that person's letters refused. `contact add`
 asks the seal crate whether the key can be sealed to (`envelope::sealable`), in its own words, without sealing anything.
 

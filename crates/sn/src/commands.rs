@@ -382,8 +382,10 @@ fn take(ctx: &mut Context<'_>, from: &Path, keep: bool, file: Option<&Path>) -> 
         let contacts = if all.is_empty() {
             None
         } else {
-            let joined: Vec<u8> = all.iter().flat_map(|c| c.card.key.iter().copied()).collect();
-            Some(Recipients::parse_contacts(&joined).map_err(|f| Refusal(format!("Your contacts' keys can't be read together: they {f}.")))?)
+            Some(
+                Recipients::parse_contacts(all.iter().map(|c| c.card.key.as_slice()))
+                    .map_err(|f| Refusal(format!("Your contacts' keys can't be read together: they {f}.")))?,
+            )
         };
         let mut seen = ctx.store.seen()?;
         let now = unix_now();

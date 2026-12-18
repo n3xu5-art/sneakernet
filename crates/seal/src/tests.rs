@@ -329,13 +329,25 @@ fn a_key_written_as_bytes_reads_back_as_the_same_key_and_a_secret_one_is_refused
 #[test]
 #[cfg(feature = "secret")]
 fn contacts_hold_more_keys_than_a_letter_goes_to() {
-    let keys: Vec<Vec<u8>> = (40..40 + crate::MAX_KEYS as u64 + 1)
-        .map(|n| Recipients::parse(public(&secret(n, KeyVersion::V4)).as_bytes()).unwrap().keys()[0].to_bytes().unwrap())
-        .collect();
+    // More than craft-openpgp reads from one block (16), so each must be read on its own.
+    let keys: Vec<Vec<u8>> =
+        (40..60).map(|n| Recipients::parse(public(&secret(n, KeyVersion::V4)).as_bytes()).unwrap().keys()[0].to_bytes().unwrap()).collect();
     let all = keys.concat();
     assert_eq!(Recipients::parse_binary(&all).unwrap_err(), KeysFault::TooMany);
-    let contacts = Recipients::parse_contacts(&all).unwrap();
-    assert_eq!(contacts.keys().len(), crate::MAX_KEYS + 1);
+    let each = || keys.iter().map(Vec::as_slice);
+    let contacts = Recipients::parse_contacts(each()).unwrap();
+    assert_eq!(contacts.keys().len(), keys.len(), "every contact, past 16");
+    // A packet in front of the first contact's key (a marker, which rPGP passes over) doesn't make the rest one block (found in review).
+    let marked = [&[0xca, 0x03, b'P', b'G', b'P'][..], &keys[0]].concat();
+    assert_eq!(Recipients::parse_contacts([marked.as_slice()].into_iter().chain(each().skip(1))).unwrap().keys().len(), keys.len());
+    // Past the bound it is refused before any key is read; one key twice, a cut key or a secret key is refused.
+    let one = keys[0].as_slice();
+    assert_eq!(Recipients::parse_contacts(std::iter::repeat_n(one, crate::MAX_CONTACTS + 1)).unwrap_err(), KeysFault::TooManyContacts);
+    assert_eq!(Recipients::parse_contacts([one, one]).unwrap_err(), KeysFault::Twice);
+    assert_eq!(Recipients::parse_contacts(each().chain([&one[..one.len() - 3]])).unwrap_err(), KeysFault::Unreadable);
+    let secret_bytes = pgp::ser::Serialize::to_bytes(&secret(61, KeyVersion::V4)).unwrap();
+    assert_eq!(Recipients::parse_contacts(each().chain([secret_bytes.as_slice()])).unwrap_err(), KeysFault::Secret);
+    assert_eq!(Recipients::parse_contacts([]).unwrap_err(), KeysFault::Unreadable);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     // Not a set to seal to.
     assert_eq!(crate::envelope::sealable(&contacts, now), Err(crate::envelope::SendFault::Recipients));
