@@ -12,7 +12,9 @@
 //! Nothing here ever deletes a file: a drop is shared, and what is taken stays for the next person.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::todo, clippy::unimplemented)]
 
+use std::collections::hash_map::RandomState;
 use std::fs;
+use std::hash::BuildHasher as _;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
@@ -73,9 +75,14 @@ pub struct Skipped {
 pub type Taken = (Vec<(PathBuf, Bundle)>, Vec<Skipped>);
 
 const EXTENSION: &str = ".bundle";
-/// The most files of `bundles/` looked at in one take: a drop is shared, and each bundle may cost a reader a trial
+/// The most files of `bundles/` read in one take: a drop is shared, and each bundle may cost a reader a trial
 /// decryption (SNEAKERNET §3.3). The rest are named as skipped and left for the next take.
 pub const MAX_BUNDLES: usize = 10_000;
+/// The most names of `bundles/` listed in one take. Listing is cheap; this only bounds a folder of millions of files.
+pub const MAX_LISTED: usize = 200_000;
+/// How many entries are named one by one for each reason before the rest are counted in one line, so a drop flooded with
+/// junk doesn't bury what a person needs to read.
+pub const NAMED_PER_REASON: usize = 20;
 
 /// Puts `bundle` in the folder as `bundles/<sha256 of its bytes>.bundle`, making the folder, `bundles` and `README.txt` if they aren't there.
 /// Returns the new file's path. Never overwrites: an existing file of that name is [`FolderError::AlreadyThere`].
@@ -98,7 +105,8 @@ pub fn put(dir: &Path, bundle: &Bundle) -> Result<PathBuf, FolderError> {
 }
 
 /// Reads every bundle in the folder, each no larger than `cap` bytes ([`sneakernet_bundle::FOLDER_CAP`] for a folder). Returns the bundles
-/// with their paths, and every entry of `bundles/` it left alone, in name order. A folder with no `bundles` folder holds nothing.
+/// with their paths, and what it left alone: each entry by name, up to [`NAMED_PER_REASON`] for each reason, then one line counting the
+/// rest. A folder with no `bundles` folder holds nothing.
 pub fn take(dir: &Path, cap: usize) -> Result<Taken, FolderError> {
     if !real_folder(dir) {
         return Err(FolderError::NotAFolder(dir.to_path_buf()));
@@ -111,27 +119,95 @@ pub fn take(dir: &Path, cap: usize) -> Result<Taken, FolderError> {
         Ok(_) => {}
     }
     let mut names = Vec::new();
-    let mut more = 0_usize;
+    let mut unlisted = 0_usize;
     for entry in fs::read_dir(&bundles).map_err(io("list bundles"))? {
         let name = entry.map_err(io("list bundles"))?.file_name();
-        if names.len() < MAX_BUNDLES { names.push(name) } else { more += 1 }
+        if names.len() < MAX_LISTED { names.push(name) } else { unlisted += 1 }
     }
-    names.sort();
+    let mut skips = Skips::default();
+    if unlisted > 0 {
+        skips.push(format!("{unlisted} more files"), format!("weren't listed: one take lists at most {MAX_LISTED}."));
+    }
 
-    let (mut taken, mut skipped) = (Vec::new(), Vec::new());
-    if more > 0 {
-        skipped.push(Skipped { name: format!("{more} more files"), why: format!("weren't looked at: one take reads at most {MAX_BUNDLES}.") });
-    }
+    // First, by name and `lstat` alone: what can't be a bundle is left without reading it, and doesn't use up the take. A stick
+    // flooded with empty or badly named files (the hostile-drop test's "10,000 empty files") no longer hides the real ones.
+    let mut candidates = Vec::new();
     for name in names {
-        // A name comes from whoever wrote the stick: nothing in it may steer the terminal it is shown in.
-        let shown: String = name.to_string_lossy().chars().map(|c| if c.is_control() { '?' } else { c }).collect();
+        let shown = shown(&name);
+        match looks_like_a_bundle(&bundles.join(&name), &shown, cap) {
+            Ok(()) => candidates.push(name),
+            Err(why) => skips.push(shown, why),
+        }
+    }
+    // Then, if more could be bundles than one take reads, which are read is chosen afresh each take (a randomly keyed hash), never
+    // by name or by the order the folder lists them: both are the writer's to choose, so a flood could otherwise always come first.
+    if candidates.len() > MAX_BUNDLES {
+        let keyed = RandomState::new();
+        candidates.sort_by_cached_key(|name| keyed.hash_one(name));
+        let more = candidates.len() - MAX_BUNDLES;
+        candidates.truncate(MAX_BUNDLES);
+        skips.push(format!("{more} more files"), format!("weren't read: one take reads at most {MAX_BUNDLES}; another take reads others."));
+    }
+    candidates.sort();
+
+    let mut taken = Vec::new();
+    for name in candidates {
+        let shown = shown(&name);
         let path = bundles.join(&name);
         match read_one(&path, &shown, cap) {
             Ok(bundle) => taken.push((path, bundle)),
-            Err(why) => skipped.push(Skipped { name: shown, why }),
+            Err(why) => skips.push(shown, why),
         }
     }
-    Ok((taken, skipped))
+    Ok((taken, skips.finish()))
+}
+
+/// A name comes from whoever wrote the stick: nothing in it may steer the terminal it is shown in.
+fn shown(name: &std::ffi::OsStr) -> String {
+    name.to_string_lossy().chars().map(|c| if c.is_control() { '?' } else { c }).collect()
+}
+
+/// Whether an entry could be a bundle, judged without opening it: its name is 64 lowercase hex digits and `.bundle`, and `lstat`
+/// says it is a plain file of at least one byte and at most `cap`. [`read_one`] judges again on what it opens.
+fn looks_like_a_bundle(path: &Path, name: &str, cap: usize) -> Result<(), String> {
+    let well_named =
+        name.strip_suffix(EXTENSION).is_some_and(|stem| stem.len() == 64 && stem.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    if !well_named {
+        return Err("isn't named like a bundle (<sha256>.bundle).".to_owned());
+    }
+    match fs::symlink_metadata(path) {
+        Err(_) => Err("can't be read.".to_owned()),
+        Ok(meta) if !meta.is_file() => Err(plain::PlainError::NotPlain.to_string()),
+        Ok(meta) if meta.len() == 0 => Err("is empty.".to_owned()),
+        Ok(meta) if meta.len() > cap as u64 => Err("is larger than this folder allows.".to_owned()),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// What a take left alone, named one by one up to [`NAMED_PER_REASON`] for each reason, then counted.
+#[derive(Default)]
+struct Skips {
+    named: Vec<Skipped>,
+    counted: Vec<(String, usize)>,
+}
+
+impl Skips {
+    fn push(&mut self, name: String, why: String) {
+        if self.named.iter().filter(|s| s.why == why).count() < NAMED_PER_REASON {
+            self.named.push(Skipped { name, why });
+        } else if let Some(entry) = self.counted.iter_mut().find(|(w, _)| *w == why) {
+            entry.1 += 1;
+        } else {
+            self.counted.push((why, 1));
+        }
+    }
+
+    fn finish(mut self) -> Vec<Skipped> {
+        for (why, n) in self.counted {
+            self.named.push(Skipped { name: format!("{n} more files"), why });
+        }
+        self.named
+    }
 }
 
 /// Judges one entry of `bundles/`; the answer on failure is the plain sentence for [`Skipped`].

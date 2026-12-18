@@ -166,6 +166,14 @@ accepts. Everything else is skipped: links, FIFOs, folders, oversized files, nam
 hash of their content, and anything that doesn't decode (with the sentence of the `Refused`). A file is never opened if `lstat` says it
 isn't a plain file, and never more than `cap + 1` bytes of one are read.
 
+**When a drop is flooded** (found by `scripts/hostile-drop.sh`, 12-17: ten thousand empty files named `000…` once hid every real bundle,
+because a take read the first 10,000 entries the folder listed): `take` lists at most `MAX_LISTED` = 200,000 names, then judges each by
+name and `lstat` alone (64 lowercase hex digits and `.bundle`; a plain file of 1 byte to `cap`), and what fails is skipped without being
+opened and without counting toward the take. Of what is left, at most `MAX_BUNDLES` = 10,000 are read; if there are more, which ones is
+chosen afresh each take by a randomly keyed hash of the name, never by name or listing order, which the writer controls. Skipped entries
+are named one by one up to `NAMED_PER_REASON` = 20 for each reason, then counted in one line ("9980 more files"). Postage
+(n3xu5-rs `SNEAKERNET-DROPS.md` §4.1) is the fuller answer to a flood of well-formed junk.
+
 `take` never deletes, renames or changes a file: a drop is shared, and what one person took is for the next to take too. Deciding what a
 person has already seen belongs to the tool above it.
 

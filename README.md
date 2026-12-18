@@ -70,6 +70,10 @@ the pictures and PDFs of the QR bearer drawn and read back, which need poppler-u
 `just trial` builds `sn` and runs Alice, Bob and Carol in three rootless Podman containers with no network and a stick between them
 (`scripts/trial.sh`; it needs Podman, and says so plainly if it is missing). CI runs it too.
 
+`just hostile` puts one good bundle on a stick beside everything a stranger could leave there (links out, pipes, an 8 GiB sparse file,
+names with escape codes, ten thousand empty files, a `bundles/` that is a link) and checks `sn` neither hangs, crashes, reads or writes
+outside the stick, nor loses the good bundle (`scripts/hostile-drop.sh`). CI runs it after the trial.
+
 `just fuzz` runs the `decode` and `decode_part` fuzz targets for ten minutes each (nightly Rust and `cargo-fuzz`); `just fuzz 300 decode_part` runs
 one of them for five. CI does it on every push to `main`.
 

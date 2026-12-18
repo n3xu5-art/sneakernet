@@ -37,6 +37,8 @@ jobs:
         run: podman --version
       - name: just trial
         run: just trial
+      - name: just hostile
+        run: just hostile
 
   fuzz:
     # Ten minutes of each fuzz target (decode, decode_part), on main only.

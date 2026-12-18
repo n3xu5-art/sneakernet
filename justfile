@@ -14,6 +14,12 @@ check:
 trial:
     scripts/trial.sh
 
+# A hostile drop: one good bundle on a stick with links, pipes, huge and sparse files, escape-code names, a flood of empty files and a
+# bundles/ that points outside, against a release build of `sn` (no network, no containers). Every case must pass.
+hostile:
+    cargo build --release -p sneakernet-cli
+    scripts/hostile-drop.sh target/release/sn
+
 # Each fuzz target for 10 minutes (needs nightly and cargo-fuzz): `decode` is a bundle's bytes, `decode_part` is a QR part's text. CI runs this
 # on main. Name one target to run only it.
 fuzz seconds="600" target="":

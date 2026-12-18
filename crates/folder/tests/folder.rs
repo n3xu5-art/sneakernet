@@ -213,7 +213,7 @@ fn links_fifos_folders_and_the_rest_are_skipped_and_named() {
     assert!(skipped(&list, &renamed).contains("named for what it holds"));
     assert!(skipped(&list, &junk_name).contains("not a bundle"));
     assert!(skipped(&list, "notes.txt").contains("named like a bundle"));
-    assert!(skipped(&list, "empty.bundle").contains("named for what it holds"));
+    assert!(skipped(&list, "empty.bundle").contains("named like a bundle"));
 
     // Everything was left alone.
     assert!(bundles.join(&link_name).symlink_metadata().unwrap().file_type().is_symlink());
@@ -331,4 +331,41 @@ fn plain_reading_refuses_links_pipes_and_too_much() {
     assert!(real_folder(&dir));
     assert!(!real_folder(&dir.join("dirlink")));
     assert!(!real_folder(&file));
+}
+
+#[test]
+fn a_flood_of_empty_files_does_not_hide_a_bundle() {
+    // The hostile-drop test's case: ten thousand empty files whose names sort before every real bundle.
+    let scratch = Scratch::new();
+    let dir = scratch.stick();
+    put(&dir, &bundle(b"the real one")).unwrap();
+    for i in 0..sneakernet_folder::MAX_BUNDLES {
+        fs::write(dir.join("bundles").join(format!("{i:064}.bundle")), b"").unwrap();
+    }
+    let (taken, list) = take(&dir, FOLDER_CAP).unwrap();
+    assert_eq!(taken.len(), 1);
+    let empty: Vec<_> = list.iter().filter(|s| s.why == "is empty.").collect();
+    assert_eq!(empty.len(), sneakernet_folder::NAMED_PER_REASON + 1);
+    let last = empty.last().unwrap();
+    assert_eq!(last.name, format!("{} more files", sneakernet_folder::MAX_BUNDLES - sneakernet_folder::NAMED_PER_REASON));
+}
+
+#[test]
+fn which_files_a_crowded_take_reads_is_not_the_writers_choice() {
+    // More well-formed junk than one take reads: the take says so, and across takes a real bundle is read at least once, whatever its
+    // name. With 10 extra junk files among 10,011, a take misses the real one with probability about 1/1000; 30 takes all missing it
+    // would be about 1e-90.
+    let scratch = Scratch::new();
+    let dir = scratch.stick();
+    put(&dir, &bundle(b"the real one")).unwrap();
+    for i in 0..sneakernet_folder::MAX_BUNDLES + 10 {
+        fs::write(dir.join("bundles").join(format!("{i:064}.bundle")), b"x").unwrap();
+    }
+    let mut seen = false;
+    for _ in 0..30 {
+        let (taken, list) = take(&dir, FOLDER_CAP).unwrap();
+        assert!(list.iter().any(|s| s.name == "11 more files" && s.why.contains("weren't read")), "{:?}", list.last());
+        seen |= !taken.is_empty();
+    }
+    assert!(seen);
 }
