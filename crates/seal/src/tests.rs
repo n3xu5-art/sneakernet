@@ -431,6 +431,33 @@ fn a_secret_key_with_an_rsa_part_is_refused_before_it_is_unlocked() {
     assert_eq!(crate::secret::import_key(&armoured, "correct horse battery").unwrap_err(), crate::secret::SecretError::OtherKind);
 }
 
+#[test]
+#[cfg(feature = "secret")]
+fn a_secret_key_of_a_kind_not_listed_is_refused_before_it_is_unlocked() {
+    // A DSA primary key with a Curve25519 subkey: no RSA part, but a kind not used here.
+    let mut sub = SubkeyParamsBuilder::default();
+    sub.version(KeyVersion::V4)
+        .key_type(KeyType::ECDH(pgp::crypto::ecc_curve::ECCCurve::Curve25519Legacy))
+        .can_sign(false)
+        .can_encrypt(EncryptionCaps::All);
+    let mut params = SecretKeyParamsBuilder::default();
+    params
+        .version(KeyVersion::V4)
+        .key_type(KeyType::Dsa(pgp::composed::DsaKeySize::B1024))
+        .can_certify(true)
+        .can_sign(true)
+        .primary_user_id("D <d@test.invalid>".into());
+    params.subkeys(vec![sub.build().unwrap()]);
+    let mut key = params.build().unwrap().generate(StdRng::seed_from_u64(73)).unwrap();
+    let password = Password::from("correct horse battery");
+    key.primary_key.set_password(StdRng::seed_from_u64(74), &password).unwrap();
+    for s in &mut key.secret_subkeys {
+        s.key.set_password(StdRng::seed_from_u64(75), &password).unwrap();
+    }
+    let armoured = key.to_armored_string(ArmorOptions::default()).unwrap();
+    assert_eq!(crate::secret::read_secret(&armoured, "correct horse battery").unwrap_err(), crate::secret::SecretError::OtherKind);
+}
+
 /// A held key, its passphrase derived by Argon2 with `memory` (RFC 9580's exponent of KiB) and `passes`.
 #[cfg(feature = "secret")]
 fn argon2_key(memory: u8, passes: u8) -> String {

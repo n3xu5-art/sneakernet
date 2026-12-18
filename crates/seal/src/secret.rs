@@ -61,7 +61,8 @@ pub enum SecretError {
     NotOneSecretKey,
     /// Some secret part isn't protected by a passphrase.
     Unprotected,
-    /// Some part is of a kind not used here: RSA, DSA or ElGamal (rPGP's RSA isn't safe against timing, RUSTSEC-2023-0071).
+    /// Some part is of a kind not used here: RSA (rPGP's RSA isn't safe against timing, RUSTSEC-2023-0071), DSA, ElGamal, or one not
+    /// supported yet, such as the post-quantum kinds.
     OtherKind,
     /// Deriving the key from the passphrase would cost more than [`MAX_ARGON2_MEMORY`] or [`MAX_ARGON2_PASSES`] allow.
     CostlyPassphrase,
@@ -88,7 +89,7 @@ impl std::fmt::Display for SecretError {
             SecretError::NotOneSecretKey => f.write_str("That isn't one secret key that can be read: a file of several, or of a public key, isn't."),
             SecretError::Unprotected => f.write_str("That key isn't protected by a passphrase, all of it. Protect it first: gpg --edit-key, then passwd."),
             SecretError::OtherKind => f.write_str(
-                "That key has an RSA, DSA or ElGamal part, which isn't used. Make a new key, or one of GnuPG's default kind: gpg --quick-gen-key \"Name\" future-default.",
+                "That key has a part of a kind that isn't used (RSA, DSA, ElGamal, or one not supported yet). Make a new key, or one of GnuPG's default kind: gpg --quick-gen-key \"Name\" future-default.",
             ),
             SecretError::CostlyPassphrase => f.write_str("That key's passphrase takes more work to check than is done: protect it again with gpg --edit-key, then passwd."),
             SecretError::WrongPassphrase => f.write_str("The passphrase doesn't unlock all of that key."),
@@ -106,6 +107,7 @@ impl std::error::Error for SecretError {}
 /// what craft-openpgp tries an empty passphrase within. A key asking for more is refused before its passphrase is tried, since rPGP allows
 /// up to 2 GiB and 32 passes for each part, and running out of memory can't be caught (found in reviewing the move to craft-libs).
 pub const MAX_ARGON2_MEMORY: u8 = 18;
+/// The most passes of that derivation.
 pub const MAX_ARGON2_PASSES: u8 = 8;
 /// The most session keys a message opened may carry: rPGP tries the key against every one that might fit, unlocking it each time, and an
 /// anonymous one fits every key, so thousands would take minutes (found in reviewing the move to craft-libs). [`crate::Recipients::seal`]

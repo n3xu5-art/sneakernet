@@ -168,6 +168,20 @@ fn hand_made(inner_bytes: Vec<u8>, by: Option<&Key>, to: &Recipients) -> Vec<u8>
     message.to_vec(OsRng).unwrap()
 }
 
+#[test]
+fn one_with_more_session_keys_than_are_tried_is_refused_without_trying_them() {
+    let (alice, bob, _) = people();
+    // Anonymous session keys all fit Bob's key, so each would cost an unlocking: more than are tried is not for anyone.
+    let to = keys_of(&[bob]);
+    let Ok((Part::Subkey(sub), _)) = to.keys()[0].part(now()) else { panic!("a subkey") };
+    let mut message = MessageBuilder::from_bytes("", b"x".to_vec()).seipd_v1(OsRng, SymmetricKeyAlgorithm::AES256);
+    for _ in 0..crate::secret::MAX_SESSION_KEYS + 1 {
+        message.encrypt_to_key_anonymous(OsRng, sub).unwrap();
+    }
+    let many = message.to_vec(OsRng).unwrap();
+    assert_eq!(open(&many, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotForYou));
+}
+
 fn fingerprint(p: &Person) -> Vec<u8> {
     keys_of(&[p]).keys()[0].key.fingerprint().as_bytes().to_vec()
 }
