@@ -23,6 +23,17 @@ This repository holds the first parts of the suite:
 
 Nothing here touches a network, and `just check` proves it.
 
+## Getting `sn`
+
+Each release on GitHub (https://github.com/n3xu5-art/sneakernet/releases) has `sn` for Linux and macOS, on x86-64 and ARM, with
+`SHA256SUMS` to check an archive against before you run it. `sn` is Unix-only for now; on Windows, use it inside WSL. Or build it:
+
+```
+cargo install --git https://github.com/n3xu5-art/sneakernet sneakernet-cli
+```
+
+`.github/workflows/release.yml` builds the releases: by hand it only builds, and a `v*` tag publishes.
+
 ## Using `sn`
 
 ```

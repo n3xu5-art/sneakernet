@@ -1,0 +1,79 @@
+name: release
+
+# Builds `sn` for Linux and macOS. Run by hand (workflow_dispatch) it only builds and keeps the
+# archives as workflow artifacts, to prove the build before a tag. Pushing a tag `v*` builds the
+# same and publishes a GitHub release with the archives and their SHA-256 sums. `sn` is Unix-only
+# for now (crates/sn/src/lib.rs); on Windows, use WSL.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-13
+          - target: aarch64-apple-darwin
+            os: macos-14
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: build sn
+        run: cargo build --release --locked -p sneakernet-cli --target ${{ matrix.target }}
+      - name: check it runs
+        run: ./target/${{ matrix.target }}/release/sn --help
+      - name: package
+        shell: bash
+        run: |
+          name="sn-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && name="sn-dev-${{ matrix.target }}"
+          mkdir "$name"
+          cp "target/${{ matrix.target }}/release/sn" README.md SPEC.md LICENSE-MIT LICENSE-APACHE "$name/"
+          tar -czf "$name.tar.gz" "$name"
+          echo "ARCHIVE=$name.tar.gz" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: sums
+        working-directory: dist
+        run: sha256sum *.tar.gz > SHA256SUMS
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "sn $GITHUB_REF_NAME" \
+            --notes "sn, the Sneakernet command line, for Linux and macOS. Check an archive against SHA256SUMS before running it. Every key it makes says \"Not yet post-quantum.\" Start with the README, or https://n3xu5.art/sneakernet."
