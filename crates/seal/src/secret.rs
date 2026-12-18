@@ -16,9 +16,10 @@ use pgp::composed::{
 };
 use pgp::crypto::ecc_curve::ECCCurve;
 use pgp::crypto::hash::HashAlgorithm;
+use pgp::crypto::public_key::PublicKeyAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::CompressionAlgorithm;
-use pgp::types::{KeyDetails, KeyVersion, Password};
+use pgp::types::{KeyDetails, KeyVersion, Password, S2kParams, SecretParams, StringToKey};
 use rand08::rngs::OsRng;
 
 use crate::guard;
@@ -32,6 +33,7 @@ const MAX_OPENED: u64 = 16 * 1024 * 1024;
 const ROOM: u64 = 1024 * 1024 + 1;
 
 /// A key made here: its secret part, armoured and passphrase-protected, its public part, and its fingerprint.
+#[non_exhaustive]
 pub struct Made {
     pub secret: String,
     pub public: String,
@@ -44,30 +46,80 @@ impl std::fmt::Debug for Made {
     }
 }
 
-/// Why something couldn't be done, in words that follow nothing. It never holds a passphrase, a User ID or anything a message said.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SecretError(pub String);
+/// Why something couldn't be done. It never holds a passphrase, a User ID or anything a message said; its words follow nothing, and an
+/// app that wants its own words matches on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SecretError {
+    /// A passphrase shorter than [`MIN_PASSPHRASE`] characters.
+    ShortPassphrase,
+    /// A key to make with no name.
+    NoName,
+    /// rPGP couldn't make the key.
+    NotMade,
+    /// Not exactly one secret key that can be read: a file of several, or of a public key.
+    NotOneSecretKey,
+    /// Some secret part isn't protected by a passphrase.
+    Unprotected,
+    /// Some part is of a kind not used here: RSA, DSA or ElGamal (rPGP's RSA isn't safe against timing, RUSTSEC-2023-0071).
+    OtherKind,
+    /// Deriving the key from the passphrase would cost more than [`MAX_ARGON2_MEMORY`] or [`MAX_ARGON2_PASSES`] allow.
+    CostlyPassphrase,
+    /// The passphrase doesn't unlock every part.
+    WrongPassphrase,
+    /// The key's public part can't be read whole, or sealed to.
+    Unreadable,
+    /// A message larger than is opened.
+    TooLarge,
+    /// A message that says more than the bound given, or isn't text.
+    SaysTooMuch,
+    /// A message this key doesn't open: sealed to other keys, to too many, or changed.
+    NotForThisKey,
+}
 
 impl std::fmt::Display for SecretError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        match self {
+            SecretError::ShortPassphrase => {
+                write!(f, "A passphrase needs at least {MIN_PASSPHRASE} characters. Several words you'll remember are best.")
+            }
+            SecretError::NoName => f.write_str("The key needs a name, like \"Letters 2027\"."),
+            SecretError::NotMade => f.write_str("The key couldn't be made."),
+            SecretError::NotOneSecretKey => f.write_str("That isn't one secret key that can be read: a file of several, or of a public key, isn't."),
+            SecretError::Unprotected => f.write_str("That key isn't protected by a passphrase, all of it. Protect it first: gpg --edit-key, then passwd."),
+            SecretError::OtherKind => f.write_str(
+                "That key has an RSA, DSA or ElGamal part, which isn't used. Make a new key, or one of GnuPG's default kind: gpg --quick-gen-key \"Name\" future-default.",
+            ),
+            SecretError::CostlyPassphrase => f.write_str("That key's passphrase takes more work to check than is done: protect it again with gpg --edit-key, then passwd."),
+            SecretError::WrongPassphrase => f.write_str("The passphrase doesn't unlock all of that key."),
+            SecretError::Unreadable => f.write_str("That key couldn't be read whole."),
+            SecretError::TooLarge => f.write_str("That message is too large to open."),
+            SecretError::SaysTooMuch => f.write_str("That message says more than can be shown, or isn't text."),
+            SecretError::NotForThisKey => f.write_str("This key can't open that message: it was sealed to other keys, or it was changed."),
+        }
     }
 }
 
 impl std::error::Error for SecretError {}
 
-fn fail<T>(why: impl Into<String>) -> Result<T, SecretError> {
-    Err(SecretError(why.into()))
-}
+/// The most memory an Argon2 derivation of a passphrase may ask for, as RFC 9580's exponent of KiB (2^18 KiB: 256 MiB), and the most passes:
+/// what craft-openpgp tries an empty passphrase within. A key asking for more is refused before its passphrase is tried, since rPGP allows
+/// up to 2 GiB and 32 passes for each part, and running out of memory can't be caught (found in reviewing the move to craft-libs).
+pub const MAX_ARGON2_MEMORY: u8 = 18;
+pub const MAX_ARGON2_PASSES: u8 = 8;
+/// The most session keys a message opened may carry: rPGP tries the key against every one that might fit, unlocking it each time, and an
+/// anonymous one fits every key, so thousands would take minutes (found in reviewing the move to craft-libs). [`crate::Recipients::seal`]
+/// writes one for each of at most [`crate::MAX_KEYS`] keys.
+pub const MAX_SESSION_KEYS: usize = 32;
 
 /// Makes a key named `label` (what the person calls it: no address is asked for), protected with `passphrase`.
 pub fn make_key(label: &str, passphrase: &str) -> Result<Made, SecretError> {
     if passphrase.chars().count() < MIN_PASSPHRASE {
-        return fail(format!("A passphrase needs at least {MIN_PASSPHRASE} characters. Several words you'll remember are best."));
+        return Err(SecretError::ShortPassphrase);
     }
     let label: String = label.chars().filter(|c| !c.is_control()).take(100).collect();
     if label.trim().is_empty() {
-        return fail("The key needs a name, like \"Letters 2027\".");
+        return Err(SecretError::NoName);
     }
     let made = guard(|| {
         let mut sub = SubkeyParamsBuilder::default();
@@ -94,7 +146,7 @@ pub fn make_key(label: &str, passphrase: &str) -> Result<Made, SecretError> {
         })
     })
     .flatten();
-    made.ok_or_else(|| SecretError("The key couldn't be made.".to_owned()))
+    made.ok_or(SecretError::NotMade)
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -104,7 +156,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// A secret key read back and known to unlock whole.
 pub struct Secret {
     pub(crate) key: SignedSecretKey,
-    pub fingerprint: String,
+    pub(crate) fingerprint: String,
 }
 
 impl std::fmt::Debug for Secret {
@@ -118,20 +170,28 @@ impl std::fmt::Debug for Secret {
 /// that isn't empty, and no part of it RSA.
 pub fn read_secret(armoured: &str, passphrase: &str) -> Result<Secret, SecretError> {
     let info = guard(|| craft_openpgp::secret::read(armoured.as_bytes())).and_then(Result::ok);
-    let Some(info) = info else { return fail("That isn't one secret key that can be read: a file of several, or of a public key, isn't.") };
+    let Some(info) = info else { return Err(SecretError::NotOneSecretKey) };
     if !info.protected {
-        return fail("That key isn't protected by a passphrase, all of it. Protect it first: gpg --edit-key, then passwd.");
+        return Err(SecretError::Unprotected);
     }
     // craft-openpgp never runs an RSA private-key operation (rPGP's RSA isn't safe against timing, RUSTSEC-2023-0071), and neither does this:
     // a key with an RSA part is refused before anything is unlocked.
     if info.any_rsa {
-        return fail(
-            "That key has an RSA part, which isn't used here. Make a key here, or one with GnuPG's default kind: gpg --quick-gen-key \"Name\" future-default.",
-        );
+        return Err(SecretError::OtherKind);
     }
     let key = guard(|| SignedSecretKey::from_armor_single(BufReader::new(armoured.as_bytes())).ok().map(|(k, _)| k))
         .flatten()
-        .ok_or_else(|| SecretError("That isn't a secret key that can be read.".to_owned()))?;
+        .ok_or(SecretError::NotOneSecretKey)?;
+    // Only the kinds this makes and GnuPG makes by default, whatever the part is for (found in reviewing the move to craft-libs: DSA got past
+    // a check for RSA alone); and a passphrase whose derivation is bounded.
+    let kinds = std::iter::once(key.primary_key.algorithm()).chain(key.secret_subkeys.iter().map(|s| s.key.algorithm()));
+    if !kinds.into_iter().all(used_kind) {
+        return Err(SecretError::OtherKind);
+    }
+    let params = std::iter::once(key.primary_key.secret_params()).chain(key.secret_subkeys.iter().map(|s| s.key.secret_params()));
+    if !params.into_iter().all(bounded) {
+        return Err(SecretError::CostlyPassphrase);
+    }
     let password = Password::from(passphrase);
     let unlocks = guard(|| {
         key.primary_key.unlock(&password, |_, _| Ok(())).is_ok_and(|r| r.is_ok())
@@ -139,9 +199,9 @@ pub fn read_secret(armoured: &str, passphrase: &str) -> Result<Secret, SecretErr
     })
     .unwrap_or(false);
     if !unlocks {
-        return fail("The passphrase doesn't unlock all of that key.");
+        return Err(SecretError::WrongPassphrase);
     }
-    let fingerprint = hex(key.fingerprint().as_bytes());
+    let fingerprint = guard(|| hex(key.fingerprint().as_bytes())).ok_or(SecretError::NotOneSecretKey)?;
     Ok(Secret { key, fingerprint })
 }
 
@@ -167,6 +227,11 @@ impl std::fmt::Debug for Unlocked {
 }
 
 impl Secret {
+    /// The primary key's fingerprint, in 40 hex digits.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
     /// The key unlocked by `passphrase`, every part of it; refused unless the passphrase unlocks all of it.
     pub fn unlock(&self, passphrase: &str) -> Result<Unlocked, SecretError> {
         let unlocked = guard(|| {
@@ -181,7 +246,7 @@ impl Secret {
         .flatten();
         match unlocked {
             Some(key) => Ok(Unlocked { key, fingerprint: self.fingerprint.clone() }),
-            None => fail("The passphrase doesn't unlock all of that key."),
+            None => Err(SecretError::WrongPassphrase),
         }
     }
 }
@@ -203,10 +268,13 @@ impl Unlocked {
 /// up front (to a mebibyte) that growing it rarely leaves a copy behind; rPGP's own buffers are not wiped, so wiping is best effort.
 fn opened(key: &SignedSecretKey, password: &Password, sealed: &[u8], most: u64) -> Result<String, SecretError> {
     if sealed.len() > MAX_MESSAGE {
-        return fail("That message is too large to open here.");
+        return Err(SecretError::TooLarge);
     }
     let opened = guard(|| {
         let (message, _) = Message::from_armor(BufReader::new(sealed)).ok()?;
+        if !few_session_keys(&message) {
+            return None;
+        }
         let message = message.decrypt(password, key).ok()?;
         let message = if message.is_compressed() { message.decompress().ok()? } else { message };
         let room = usize::try_from(most.saturating_add(1).min(ROOM)).unwrap_or(0);
@@ -220,8 +288,8 @@ fn opened(key: &SignedSecretKey, password: &Password, sealed: &[u8], most: u64) 
     .flatten();
     match opened {
         Some(Ok(text)) => Ok(text),
-        Some(Err(())) => fail("That message says more than can be shown here, or isn't text."),
-        None => fail("This key can't open that message: it was sealed to other keys, or it was changed."),
+        Some(Err(())) => Err(SecretError::SaysTooMuch),
+        None => Err(SecretError::NotForThisKey),
     }
 }
 
@@ -234,10 +302,42 @@ pub fn import_key(armoured: &str, passphrase: &str) -> Result<Made, SecretError>
         let public = public_of(&secret)?;
         Some(Made { secret: armoured, public, fingerprint: secret.fingerprint.clone() })
     })();
-    made.ok_or_else(|| SecretError("That key couldn't be read whole.".to_owned()))
+    made.ok_or(SecretError::Unreadable)
 }
 
 /// The armoured public part of a key held here.
 pub fn public_of(secret: &Secret) -> Option<String> {
     guard(|| SignedPublicKey::from(secret.key.clone()).to_armored_string(ArmorOptions::default()).ok()).flatten()
+}
+
+/// Whether `message` is encrypted with at most [`MAX_SESSION_KEYS`] session keys.
+pub(crate) fn few_session_keys(message: &Message<'_>) -> bool {
+    matches!(message, Message::Encrypted { esk, .. } if esk.len() <= MAX_SESSION_KEYS)
+}
+
+/// Whether a secret part is of a kind used here: EdDSA, ECDSA, or a Diffie-Hellman over a curve. Never RSA, DSA or ElGamal.
+fn used_kind(algorithm: PublicKeyAlgorithm) -> bool {
+    matches!(
+        algorithm,
+        PublicKeyAlgorithm::EdDSALegacy
+            | PublicKeyAlgorithm::Ed25519
+            | PublicKeyAlgorithm::Ed448
+            | PublicKeyAlgorithm::ECDSA
+            | PublicKeyAlgorithm::ECDH
+            | PublicKeyAlgorithm::X25519
+            | PublicKeyAlgorithm::X448
+    )
+}
+
+/// Whether deriving the key from a passphrase stays within [`MAX_ARGON2_MEMORY`] and [`MAX_ARGON2_PASSES`]. The other kinds of derivation
+/// are bounded by their own encoding (an iterated hash runs at most 65,011,712 bytes).
+fn bounded(params: &SecretParams) -> bool {
+    let SecretParams::Encrypted(encrypted) = params else { return true };
+    match encrypted.string_to_key_params() {
+        S2kParams::Aead { s2k, .. } | S2kParams::Cfb { s2k, .. } | S2kParams::MalleableCfb { s2k, .. } => match s2k {
+            StringToKey::Argon2 { t, m_enc, .. } => *m_enc <= MAX_ARGON2_MEMORY && *t <= MAX_ARGON2_PASSES,
+            _ => true,
+        },
+        S2kParams::Unprotected | S2kParams::LegacyCfb { .. } => true,
+    }
 }

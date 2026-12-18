@@ -427,9 +427,63 @@ fn a_secret_key_with_an_rsa_part_is_refused_before_it_is_unlocked() {
         s.key.set_password(StdRng::seed_from_u64(72), &password).unwrap();
     }
     let armoured = key.to_armored_string(ArmorOptions::default()).unwrap();
-    let refused = crate::secret::read_secret(&armoured, "correct horse battery").unwrap_err().to_string();
-    assert!(refused.contains("RSA"), "{refused}");
-    assert!(crate::secret::import_key(&armoured, "correct horse battery").is_err());
+    assert_eq!(crate::secret::read_secret(&armoured, "correct horse battery").unwrap_err(), crate::secret::SecretError::OtherKind);
+    assert_eq!(crate::secret::import_key(&armoured, "correct horse battery").unwrap_err(), crate::secret::SecretError::OtherKind);
+}
+
+/// A held key, its passphrase derived by Argon2 with `memory` (RFC 9580's exponent of KiB) and `passes`.
+#[cfg(feature = "secret")]
+fn argon2_key(memory: u8, passes: u8) -> String {
+    use pgp::types::{S2kParams, StringToKey};
+    let mut key = secret(80, KeyVersion::V4);
+    let password = Password::from("correct horse battery");
+    let s2k = |seed: u64| {
+        let mut nonce = vec![0u8; pgp::crypto::aead::AeadAlgorithm::Ocb.nonce_size()];
+        rand08::RngCore::fill_bytes(&mut StdRng::seed_from_u64(seed), &mut nonce);
+        S2kParams::Aead {
+            sym_alg: SymmetricKeyAlgorithm::AES256,
+            aead_mode: pgp::crypto::aead::AeadAlgorithm::Ocb,
+            s2k: StringToKey::Argon2 { salt: [7; 16], t: passes, p: 1, m_enc: memory },
+            nonce: nonce.into(),
+        }
+    };
+    key.primary_key.set_password_with_s2k(&password, s2k(81)).unwrap();
+    for s in &mut key.secret_subkeys {
+        s.key.set_password_with_s2k(&password, s2k(82)).unwrap();
+    }
+    key.to_armored_string(ArmorOptions::default()).unwrap()
+}
+
+#[test]
+#[cfg(feature = "secret")]
+fn a_passphrase_that_costs_too_much_to_try_is_refused_before_it_is_tried() {
+    use crate::secret::{MAX_ARGON2_MEMORY, MAX_ARGON2_PASSES, SecretError, read_secret};
+    // Within the bounds it is tried (a small one here, to be quick), and past either it is refused without deriving anything.
+    assert!(read_secret(&argon2_key(10, 1), "correct horse battery").is_ok());
+    assert_eq!(read_secret(&argon2_key(MAX_ARGON2_MEMORY + 1, 1), "correct horse battery").unwrap_err(), SecretError::CostlyPassphrase);
+    assert_eq!(read_secret(&argon2_key(10, MAX_ARGON2_PASSES + 1), "correct horse battery").unwrap_err(), SecretError::CostlyPassphrase);
+}
+
+#[test]
+#[cfg(feature = "secret")]
+fn a_message_with_more_session_keys_than_are_tried_is_refused_without_trying_them() {
+    use crate::secret::{MAX_SESSION_KEYS, SecretError, make_key, read_secret};
+    let made = make_key("Many", "correct horse battery").unwrap();
+    let held = read_secret(&made.secret, "correct horse battery").unwrap();
+    let public = SignedPublicKey::from_armor_single(std::io::Cursor::new(made.public.as_bytes())).unwrap().0;
+    // Anonymous session keys fit every key, so each would cost an unlocking.
+    let sealed = |n: usize| {
+        let mut m = MessageBuilder::from_bytes("", b"hello".to_vec()).seipd_v1(StdRng::seed_from_u64(90), SymmetricKeyAlgorithm::AES256);
+        for i in 0..n {
+            m.encrypt_to_key_anonymous(StdRng::seed_from_u64(91 + i as u64), &public.public_subkeys[0]).unwrap();
+        }
+        m.to_armored_string(StdRng::seed_from_u64(9), ArmorOptions::default()).unwrap()
+    };
+    assert_eq!(crate::secret::open(&held, "correct horse battery", sealed(MAX_SESSION_KEYS).as_bytes()).unwrap(), "hello");
+    let many = sealed(MAX_SESSION_KEYS + 1);
+    assert_eq!(crate::secret::open(&held, "correct horse battery", many.as_bytes()).unwrap_err(), SecretError::NotForThisKey);
+    let unlocked = held.unlock("correct horse battery").unwrap();
+    assert_eq!(unlocked.open(many.as_bytes(), 1 << 20).unwrap_err(), SecretError::NotForThisKey);
 }
 
 /// A minute from now: keys made in a test are made now, and a key can't seal before it was made.

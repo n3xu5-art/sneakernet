@@ -14,7 +14,7 @@
 //!   §5.13.1) with AES-256, armoured. That is the form GnuPG and every RFC 9580 program open. It is not compressed, names no file, has no
 //!   date and isn't signed. Random numbers come from the operating system.
 //!
-//! **Nothing decrypts**, outside the tests. **Every call into rPGP is guarded**: a panic there is an error here. No error holds a User ID or any
+//! **Nothing here decrypts**, outside the tests; opening is the `secret` feature's (`secret`, `envelope`). **Every call into rPGP is guarded**: a panic there is an error here. No error holds a User ID or any
 //! of the text.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 

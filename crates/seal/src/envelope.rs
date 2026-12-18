@@ -112,7 +112,7 @@ impl Key {
             keys.first().and_then(Recipient::of)
         })
         .flatten()
-        .ok_or_else(|| SecretError("That key's public part can't be used to seal to.".to_owned()))?;
+        .ok_or(SecretError::Unreadable)?;
         Ok(Key { secret, passphrase: Zeroizing::new(passphrase.to_owned()), public })
     }
 
@@ -531,7 +531,8 @@ pub fn open(bytes: &[u8], keys: &[Key], contacts: &Recipients, apps: &[&str], se
     for key in keys {
         let decrypted = guard(|| {
             let message = Message::from_bytes(bytes).ok()?;
-            if !message.is_encrypted() {
+            // Few session keys, so a hostile one can't make every key be unlocked thousands of times (found in reviewing the move to craft-libs).
+            if !crate::secret::few_session_keys(&message) {
                 return None;
             }
             message.decrypt(&key.password(), &key.secret.key).ok()
