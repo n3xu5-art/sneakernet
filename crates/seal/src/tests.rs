@@ -412,6 +412,26 @@ fn a_key_unlocked_once_opens_many_and_holds_to_its_bound() {
     assert!(unlocked.open(other.as_bytes(), 1 << 20).unwrap_err().to_string().contains("sealed to other keys"));
 }
 
+#[test]
+#[cfg(feature = "secret")]
+fn a_secret_key_with_an_rsa_part_is_refused_before_it_is_unlocked() {
+    let mut sub = SubkeyParamsBuilder::default();
+    sub.version(KeyVersion::V4).key_type(KeyType::Rsa(2048)).can_sign(false).can_encrypt(EncryptionCaps::All);
+    let mut params = SecretKeyParamsBuilder::default();
+    params.version(KeyVersion::V4).key_type(KeyType::Ed25519Legacy).can_certify(true).can_sign(true).primary_user_id("R <r@test.invalid>".into());
+    params.subkeys(vec![sub.build().unwrap()]);
+    let mut key = params.build().unwrap().generate(StdRng::seed_from_u64(70)).unwrap();
+    let password = Password::from("correct horse battery");
+    key.primary_key.set_password(StdRng::seed_from_u64(71), &password).unwrap();
+    for s in &mut key.secret_subkeys {
+        s.key.set_password(StdRng::seed_from_u64(72), &password).unwrap();
+    }
+    let armoured = key.to_armored_string(ArmorOptions::default()).unwrap();
+    let refused = crate::secret::read_secret(&armoured, "correct horse battery").unwrap_err().to_string();
+    assert!(refused.contains("RSA"), "{refused}");
+    assert!(crate::secret::import_key(&armoured, "correct horse battery").is_err());
+}
+
 /// A minute from now: keys made in a test are made now, and a key can't seal before it was made.
 fn real_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX)) + 60

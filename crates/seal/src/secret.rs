@@ -114,13 +114,20 @@ impl std::fmt::Debug for Secret {
 }
 
 /// Reads an armoured secret key (one made here, or one GnuPG exported) and checks that `passphrase` unlocks **every** part of it, so that a
-/// spare is known to work before it is put away. craft-openpgp reads it first: exactly one key, and every secret part protected by a
-/// passphrase that isn't empty.
+/// spare is known to work before it is put away. craft-openpgp reads it first: exactly one key, every secret part protected by a passphrase
+/// that isn't empty, and no part of it RSA.
 pub fn read_secret(armoured: &str, passphrase: &str) -> Result<Secret, SecretError> {
     let info = guard(|| craft_openpgp::secret::read(armoured.as_bytes())).and_then(Result::ok);
     let Some(info) = info else { return fail("That isn't one secret key that can be read: a file of several, or of a public key, isn't.") };
     if !info.protected {
         return fail("That key isn't protected by a passphrase, all of it. Protect it first: gpg --edit-key, then passwd.");
+    }
+    // craft-openpgp never runs an RSA private-key operation (rPGP's RSA isn't safe against timing, RUSTSEC-2023-0071), and neither does this:
+    // a key with an RSA part is refused before anything is unlocked.
+    if info.any_rsa {
+        return fail(
+            "That key has an RSA part, which isn't used here. Make a key here, or one with GnuPG's default kind: gpg --quick-gen-key \"Name\" future-default.",
+        );
     }
     let key = guard(|| SignedSecretKey::from_armor_single(BufReader::new(armoured.as_bytes())).ok().map(|(k, _)| k))
         .flatten()
