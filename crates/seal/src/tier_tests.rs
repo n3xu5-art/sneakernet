@@ -323,3 +323,39 @@ fn a_handed_secret_makes_a_known_key() {
 
 /// The fingerprint of the key the secret of 32 bytes of 0x42 makes (version 4, made at time 0).
 const KNOWN_FINGERPRINT: &str = "1F02148E885FA55E04D5316C68762CAB4273E829";
+
+#[test]
+fn a_key_too_big_to_carry_is_refused_by_the_same_rule_on_both_sides() {
+    let (alice, _, _) = people();
+    assert!(carriable(&key_bytes(alice)));
+    // A key with more subkeys than are carried: the counting is from packet headers, so a run of subkey packets after a key shows it.
+    let mut many = key_bytes(alice);
+    let subkey = {
+        // A copy of a subkey packet of Alice's key, appended again and again (not a valid key; the count alone refuses it).
+        let tags_at = packets_of(&many);
+        let (start, end) = tags_at.into_iter().find(|(tag, _, _)| *tag == crate::PUBLIC_SUBKEY).map(|(_, s, e)| (s, e)).unwrap();
+        many[start..end].to_vec()
+    };
+    for _ in 0..MAX_CARRIED_SUBKEYS {
+        many.extend_from_slice(&subkey);
+    }
+    assert!(!carriable(&many));
+    assert!(!carriable(&vec![0; MAX_SIGNER_KEY + 1]));
+}
+
+/// Each packet of `bytes` (new-format headers with one-, two- or five-byte lengths, as rPGP writes keys): its tag, start and end.
+fn packets_of(bytes: &[u8]) -> Vec<(u8, usize, usize)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let tag = bytes[at] & 0x3f;
+        let (len, head) = match bytes[at + 1] {
+            l @ 0..=191 => (usize::from(l), 2),
+            l @ 192..=223 => (((usize::from(l) - 192) << 8) + usize::from(bytes[at + 2]) + 192, 3),
+            _ => (u32::from_be_bytes(bytes[at + 2..at + 6].try_into().unwrap()) as usize, 6),
+        };
+        out.push((tag, at, at + head + len));
+        at += head + len;
+    }
+    out
+}

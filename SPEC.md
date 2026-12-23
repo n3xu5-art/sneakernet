@@ -360,10 +360,13 @@ Who may read is decided by the envelope alone (n3xu5-rs `docs/design/SNEAKERNET-
 |---|---|---|---|---|
 | **Public** | Not encrypted: One-Pass Signature, Literal Data, Signature, padded to a step (4.3) like the rest | The signer's fingerprint alone | Required | Anyone, with no key |
 | **Circle** | As 4.1: nine packets, one to the circle's key, one to the sender's, seven to throwaway keys | The circle key's fingerprint and the sender's | Required | Whoever holds the circle's key |
+| **Private** | As 4.1 | Each recipient's and the sender's | Never | The recipients, and the sender's own copy |
 
 A circle's key is never its sender's own (`SendFault::OwnCircle`): that letter's inner part would be a public one's, and any member could
 publish it as public. A reader refuses one opened by a circle key that is also its signer's.
-| **Private** | As 4.1 | Each recipient's and the sender's | Never | The recipients, and the sender's own copy |
+
+A sender whose key is over 8 KiB or has more than 4 subkeys can't send public or circle letters (`SendFault::SignerKey`): every reader
+would refuse to read the key.
 
 **A circle's key** is one Curve25519 key that every member can open with, in one of two ways:
 
@@ -392,7 +395,9 @@ as a subkey of theirs could hide that stranger's letters). The
 reader is told whether the signer was met (`Opened::met`) and must show "not met" with the fingerprint, never a name from a key it was
 handed. If the carried key's fingerprint is a contact's but the contact's own copy didn't make the signature, it is refused
 (`SignerUnusable`): the reader's copy may know of a revocation the carried one leaves out. The carried key is the whole public key,
-User IDs and all: a public letter shows the name and address on its signer's key, and the program that sends one says so.
+User IDs and all: a public letter shows the name and address on its signer's key, and the program that sends one says so. Someone who holds a
+contact's revoked key can bind its signing part under a new primary key and sign public or circle letters with it: they open as "not
+met", under the new fingerprint, never as the contact's.
 
 **Opening**, beside 4.4:
 

@@ -348,6 +348,8 @@ pub enum SendFault {
     Header,
     /// A circle whose key is the sender's own key.
     OwnCircle,
+    /// The sender's key is too large, or has too many subkeys, to be carried in a public or circle letter.
+    SignerKey,
     /// A delivery tag on anything but a private envelope to one other person: a circle or the public would release it at the first reader.
     Tag,
     /// It would be larger than [`MAX_ENVELOPE`].
@@ -366,6 +368,11 @@ impl fmt::Display for SendFault {
                 "The key {fingerprint} isn't a Curve25519 key, so a carrier could tell it is among those this is sealed to. Ask for a new key made by Sneakernet or by GnuPG's defaults."
             ),
             SendFault::Header => f.write_str("What the envelope says it is for, or where to reply, isn't allowed."),
+            SendFault::SignerKey => write!(
+                f,
+                "Your key is too large to go inside a public or circle letter (at most {} KiB and {MAX_CARRIED_SUBKEYS} subkeys). Make a new key for Sneakernet, or take old subkeys off this one.",
+                MAX_SIGNER_KEY >> 10
+            ),
             SendFault::OwnCircle => f.write_str("A circle's key can't be your own key: make the circle a key of its own."),
             SendFault::Tag => {
                 f.write_str("A delivery tag goes only on a letter to one other person: never on a public or circle one, which more than one reads.")
@@ -430,8 +437,9 @@ pub fn seal_for(body: &[u8], header: &Header, from: &Key, tier: Tier<'_>, now: i
             (Vec::new(), vec![own()?], Some(from.public.to_bytes().ok_or(SendFault::Failed)?))
         }
     };
-    if signer_key.as_ref().is_some_and(|k| k.len() > MAX_SIGNER_KEY) {
-        return Err(SendFault::TooBig);
+    // What every reader would refuse to read is refused here, with its own words (found in the second review of SN-10).
+    if signer_key.as_ref().is_some_and(|k| !carriable(k)) {
+        return Err(SendFault::SignerKey);
     }
     let encrypted = !parts.is_empty();
     if encrypted {
@@ -939,9 +947,14 @@ impl Judged {
 fn carried_key(data: &[u8]) -> Option<Option<Recipients>> {
     let (_, _, key, _) = read_inner(data)?;
     let key = key?;
-    let tags = crate::packet_tags(&key);
-    let few = tags.is_some_and(|t| t.iter().filter(|t| **t == crate::PUBLIC_SUBKEY).count() <= MAX_CARRIED_SUBKEYS);
-    Some(few.then(|| Recipients::parse_binary(&key).ok().filter(|r| r.keys().len() == 1)).flatten())
+    Some(carriable(&key).then(|| Recipients::parse_binary(&key).ok().filter(|r| r.keys().len() == 1)).flatten())
+}
+
+/// Whether a key may be carried in a public or circle letter: at most [`MAX_SIGNER_KEY`] bytes and [`MAX_CARRIED_SUBKEYS`] subkeys,
+/// counted from the packets' headers without parsing. The same rule for the sealer and every reader.
+fn carriable(key: &[u8]) -> bool {
+    key.len() <= MAX_SIGNER_KEY
+        && crate::packet_tags(key).is_some_and(|t| t.iter().filter(|t| **t == crate::PUBLIC_SUBKEY).count() <= MAX_CARRIED_SUBKEYS)
 }
 
 /// The signer of a public or circle envelope that no contact's key may have made: the key it carries, judged as a contact's would be. If
