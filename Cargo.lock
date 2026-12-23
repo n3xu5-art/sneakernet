@@ -2146,6 +2146,8 @@ dependencies = [
  "pgp",
  "proptest",
  "rand 0.8.8",
+ "sha2 0.11.3",
+ "x25519-dalek",
  "zeroize",
 ]
 

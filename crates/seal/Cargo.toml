@@ -9,7 +9,7 @@ publish = false
 
 [features]
 # Secret keys, signing, opening, and the envelope. A server that only seals never turns this on.
-secret = ["dep:ciborium", "dep:zeroize"]
+secret = ["dep:ciborium", "dep:zeroize", "dep:sha2"]
 
 [dependencies]
 # craft-openpgp reads the keys and checks their signatures; rPGP, at the version it pins, encrypts (see the workspace `Cargo.toml`).
@@ -17,11 +17,14 @@ craft-openpgp = { workspace = true }
 pgp = { workspace = true }
 rand08 = { workspace = true }
 ciborium = { workspace = true, optional = true }
+# The key a circle's handed-over secret makes is one SHA-256 away (SN-10): the hash the workspace already uses.
+sha2 = { workspace = true, optional = true }
 # Already in the tree through rPGP: the passphrase a `Key` holds is wiped when it goes.
 zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+x25519-dalek = { workspace = true }
 
 [lints]
 workspace = true

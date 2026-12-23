@@ -415,7 +415,7 @@ fn take(ctx: &mut Context<'_>, from: &Path, keep: bool, file: Option<&Path>) -> 
                 }
                 continue;
             };
-            let opened = match envelope::open(bundle.payload(), std::slice::from_ref(&key), contacts, &["files"], &|id| seen.contains(id), now) {
+            let opened = match envelope::open(bundle.payload(), std::slice::from_ref(&key), &[], contacts, &["files"], &|id| seen.contains(id), now) {
                 Ok(opened) => opened,
                 // A blind bundle that doesn't open for you was for someone else, which is what a shared drop is.
                 Err(Refused::NotForYou) if blind => {

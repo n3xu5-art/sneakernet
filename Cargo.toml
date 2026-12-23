@@ -32,6 +32,8 @@ rand08 = { package = "rand", version = "0.8", default-features = false, features
 # The envelope's inner header (SNEAKERNET section 5.2): the one CBOR crate of the lineup (section 3.4).
 ciborium = "0.2.2"
 zeroize = "1"
+# Tests only: the X25519 a handed secret's circle key is checked against (SN-10), the version rPGP already uses.
+x25519-dalek = { version = "2.0.1", features = ["static_secrets"] }
 # The `sn` command line (SN-1c): clap for the arguments and etcetera for where the store lives, as n3xu5-rs and WebCraft do; rustix turns
 # echo off while a passphrase is typed (already in the tree through tempfile), and `event` to wait for Enter while `sn qr show` plays.
 clap = { version = "4", features = ["derive"] }

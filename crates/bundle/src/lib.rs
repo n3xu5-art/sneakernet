@@ -9,10 +9,12 @@
 //! No error holds a byte of the payload.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::todo, clippy::unimplemented)]
 
+mod blocks;
 mod bundle;
 mod mailbox;
 mod refused;
 
+pub use blocks::{DeliveryTag, MAX_STAMP, POSTAGE_BLOCK, TAG_BLOCK};
 pub use bundle::{Bundle, DEFAULT_LIFETIME, FOLDER_CAP, HOP_LIMIT, MAX_LIFETIME, RADIO_CAP};
 pub use mailbox::{Mailbox, MailboxKey};
 pub use refused::Refused;
