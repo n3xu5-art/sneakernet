@@ -21,6 +21,13 @@
 //! the key that opened it and the signer; that its `id` is not one the reader has seen; that its `app` is one the reader knows. Nothing of
 //! what it says is given unless all pass.
 //!
+//! **Three tiers, one envelope** (SN-10, `SPEC.md` §4.6; [`seal_for`], [`Tier`]): **public**, signed and not encrypted, carrying the
+//! signer's key so a reader who hasn't met them can check it; **circle**, sealed to a circle's key ([`Circle`]: one every member holds, or
+//! one made from a [`HandedSecret`] handed over in person) exactly as a private envelope is, so a carrier can't tell the two apart; and
+//! **private**, as above. `to` keeps a letter in its tier: a public one names its signer alone, a sealed one the key that opens it. A
+//! private envelope to one other person may carry its bundle's delivery tag's secret ([`Header::tag`]), which only its recipient is given
+//! to release ([`Opened::release`]).
+//!
 //! **Limits, said here:** whether a key had expired is judged at the time its signature claims, which the signer sets, so the holder of an
 //! expired key can date a signature back; a revocation counts whatever the date. A signature proves who signed to anyone the reader shows
 //! it to: the interface says so. The keys are not post-quantum (SNEAKERNET §6). Every call into rPGP is guarded, so a panic there is an
@@ -30,18 +37,20 @@ use std::fmt;
 use std::io::Read as _;
 
 use ciborium::Value;
-use pgp::composed::{KeyType, Message, MessageBuilder, SignedPublicKey, SignedPublicSubKey};
+use pgp::composed::{KeyType, Message, MessageBuilder, SignedKeyDetails, SignedPublicKey, SignedPublicSubKey, SignedSecretKey};
 use pgp::crypto::ecc_curve::ECCCurve;
+use pgp::crypto::ecdh::{Curve25519Legacy, SecretKey as EcdhSecret};
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::public_key::PublicKeyAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::packet::{PubKeyInner, PublicSubkey};
 use pgp::packet::{Signature, SignatureType};
 use pgp::types::{KeyDetails as _, Password};
-use pgp::types::{KeyVersion, PublicParams, Timestamp};
+use pgp::types::{KeyVersion, PlainSecretParams, PublicParams, SecretParams, Timestamp};
 use rand08::RngCore as _;
 use rand08::rngs::OsRng;
 use rand08::seq::SliceRandom as _;
+use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::secret::{Secret, SecretError, read_secret};
@@ -85,6 +94,13 @@ pub const MAX_REPLY: usize = 64;
 pub const MAX_TO: usize = crate::MAX_KEYS + 1;
 /// What a message may say once opened: it may have been compressed, by GnuPG, so it can say more than it is long.
 const MAX_OPENED: u64 = 16 << 20;
+/// The most bytes of the signer's public key a public or circle envelope carries: a key made here is under 1 KiB.
+pub const MAX_SIGNER_KEY: usize = 64 << 10;
+/// What the hash that makes a circle's key from a handed-over secret begins with.
+const HANDED_LABEL: &[u8] = b"sneakernet circle secret v1\0";
+/// When every key made from a handed-over secret says it was made: fixed, so one secret always makes the same key, and the same
+/// fingerprint, which each session key is wrapped with (RFC 9580 §5.5.5.6).
+const HANDED_CREATED: u32 = 0;
 /// How many times sealing tries to land exactly on a step: the signature's length varies by a byte or two.
 const TRIES: usize = 8;
 
@@ -136,6 +152,10 @@ pub struct Header {
     pub reply: Option<String>,
     /// The `id` this answers.
     pub answers: Option<[u8; 16]>,
+    /// The secret of the bundle's delivery tag (`SPEC.md` §2.7), which the recipient's device releases once it has opened it: only on a
+    /// private envelope to one other person. In what [`open`] gives back this is always `None`, and [`Opened::release`] holds it when that
+    /// reader should release it.
+    pub tag: Option<[u8; 32]>,
 }
 
 /// Shows its kind only: a reply address says who the sender is.
@@ -150,7 +170,7 @@ impl Header {
     pub fn new(app: &str) -> Option<Header> {
         let mut id = [0_u8; 16];
         OsRng.fill_bytes(&mut id);
-        good_app(app).then(|| Header { app: app.to_owned(), id, reply: None, answers: None })
+        good_app(app).then(|| Header { app: app.to_owned(), id, reply: None, answers: None, tag: None })
     }
 }
 
@@ -165,6 +185,134 @@ fn good_reply(reply: &str) -> bool {
     !reply.is_empty() && reply.len() <= MAX_REPLY && reply.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// Who may read an envelope: the three tiers (`SPEC.md` §4.6; n3xu5-rs `docs/design/SNEAKERNET-DROPS.md` §3.5), all in the one envelope.
+#[derive(Clone, Copy, Debug)]
+pub enum Tier<'a> {
+    /// Everyone: signed, not encrypted, padded like the rest. The signer's public key goes inside, so a reader who hasn't met them can still
+    /// check who wrote it.
+    Public,
+    /// A circle: sealed to its key, which every member holds, and to the sender. A carrier can't tell it from a private envelope.
+    Circle(&'a Circle),
+    /// People: sealed to each of their keys and to the sender.
+    Private(&'a Recipients),
+}
+
+/// A circle's key (SNEAKERNET-DROPS §3.5): one OpenPGP key whose secret part every member holds, handed on by introduction, or a key made
+/// from a [`HandedSecret`] handed over in person. Either way it encrypts with Curve25519, so its session-key packet looks like every other.
+pub struct Circle {
+    kind: CircleKind,
+    /// Its fingerprint, in hexadecimal and as bytes.
+    fingerprint: String,
+    fingerprint_bytes: Vec<u8>,
+}
+
+#[allow(clippy::large_enum_variant, reason = "both are keys of about a kilobyte; a reader holds a few circles")]
+enum CircleKind {
+    Key(Key),
+    Handed { secret: SignedSecretKey, public: PublicSubkey },
+}
+
+impl fmt::Debug for Circle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Circle").field("fingerprint", &self.fingerprint).finish_non_exhaustive()
+    }
+}
+
+impl Circle {
+    /// A circle whose key is `key`, an OpenPGP key whose secret part its members were handed.
+    pub fn of_key(key: Key) -> Circle {
+        let fingerprint = key.fingerprint().to_owned();
+        let fingerprint_bytes = guard(|| key.public.key.fingerprint().as_bytes().to_vec()).unwrap_or_default();
+        Circle { kind: CircleKind::Key(key), fingerprint, fingerprint_bytes }
+    }
+
+    /// The circle of a secret handed over in person. The same secret always makes the same key. `None` only if rPGP fails.
+    pub fn handed(secret: &HandedSecret) -> Option<Circle> {
+        let (secret, public) = handed_key(secret)?;
+        let fingerprint_bytes = guard(|| public.fingerprint().as_bytes().to_vec())?;
+        Some(Circle { kind: CircleKind::Handed { secret, public }, fingerprint: crate::secret::hex(&fingerprint_bytes), fingerprint_bytes })
+    }
+
+    /// The circle key's fingerprint, in hexadecimal.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// What its session-key packet is made to, at `now`.
+    fn target(&self, now: i64) -> Result<Target<'_>, SendFault> {
+        match &self.kind {
+            CircleKind::Key(key) => target(&key.public, now),
+            CircleKind::Handed { public, .. } => Ok(Target::Sub(public)),
+        }
+    }
+
+    /// Opens `message` with the circle's key, if it was sealed to it.
+    fn decrypt<'m>(&self, message: Message<'m>) -> Option<Message<'m>> {
+        match &self.kind {
+            CircleKind::Key(key) => message.decrypt(&key.password(), &key.secret.key).ok(),
+            CircleKind::Handed { secret, .. } => message.decrypt(&Password::empty(), secret).ok(),
+        }
+    }
+}
+
+/// The secret a circle's key is made from when it is handed over in person, by QR or NFC (SNEAKERNET-DROPS §3.5, the "link"): 32 random
+/// bytes. Whoever holds it reads the circle, so it is shown only to be handed over, and wiped when it goes.
+pub struct HandedSecret(Zeroizing<[u8; 32]>);
+
+impl fmt::Debug for HandedSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HandedSecret(..)")
+    }
+}
+
+impl HandedSecret {
+    /// A new secret from the system's random numbers.
+    pub fn new() -> HandedSecret {
+        let mut secret = Zeroizing::new([0_u8; 32]);
+        OsRng.fill_bytes(secret.as_mut());
+        HandedSecret(secret)
+    }
+
+    /// A secret from its 32 bytes, as it was handed over.
+    pub fn from_bytes(bytes: [u8; 32]) -> HandedSecret {
+        HandedSecret(Zeroizing::new(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl Default for HandedSecret {
+    fn default() -> Self {
+        HandedSecret::new()
+    }
+}
+
+/// The key a handed-over secret makes: a version 4 Curve25519 key for encrypting (ECDH, as version 4 keys made here and by GnuPG have),
+/// whose secret scalar is `SHA-256("sneakernet circle secret v1" || 0x00 || secret)`, clamped as X25519 clamps (RFC 7748 §5), made at
+/// [`HANDED_CREATED`]. The secret is uniformly random and 256 bits, so one hash with a label of its own is the whole derivation.
+fn handed_key(secret: &HandedSecret) -> Option<(SignedSecretKey, PublicSubkey)> {
+    guard(|| {
+        let mut scalar: Zeroizing<[u8; 32]> =
+            Zeroizing::new(Sha256::new().chain_update(HANDED_LABEL).chain_update(secret.0.as_ref()).finalize().into());
+        scalar[0] &= 248;
+        scalar[31] &= 127;
+        scalar[31] |= 64;
+        // rPGP reads a Curve25519 secret in reverse (its MPI is big-endian, X25519's scalar little-endian), so it is handed over reversed.
+        let reversed: Zeroizing<Vec<u8>> = Zeroizing::new(scalar.iter().rev().copied().collect());
+        let ecdh = EcdhSecret::Curve25519Legacy(Curve25519Legacy::try_from_bytes_rev(&reversed).ok()?);
+        let params = PublicParams::ECDH((&ecdh).try_into().ok()?);
+        let inner = PubKeyInner::new(KeyVersion::V4, PublicKeyAlgorithm::ECDH, Timestamp::from_secs(HANDED_CREATED), None, params).ok()?;
+        let public = PublicSubkey::from_inner(inner.clone()).ok()?;
+        let primary =
+            pgp::packet::SecretKey::new(pgp::packet::PublicKey::from_inner(inner).ok()?, SecretParams::Plain(PlainSecretParams::ECDH(ecdh))).ok()?;
+        let secret = SignedSecretKey::new(primary, SignedKeyDetails::new(vec![], vec![], vec![], vec![]), vec![], vec![]);
+        Some((secret, public))
+    })
+    .flatten()
+}
+
 /// Why an envelope wasn't sealed. Nothing of the body is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendFault {
@@ -176,6 +324,8 @@ pub enum SendFault {
     KeyKind { fingerprint: String },
     /// The header names an `app` or a `reply` it may not.
     Header,
+    /// A delivery tag on anything but a private envelope to one other person: a circle or the public would release it at the first reader.
+    Tag,
     /// It would be larger than [`MAX_ENVELOPE`].
     TooBig,
     /// The cryptography failed.
@@ -192,6 +342,9 @@ impl fmt::Display for SendFault {
                 "The key {fingerprint} isn't a Curve25519 key, so a carrier could tell it is among those this is sealed to. Ask for a new key made by Sneakernet or by GnuPG's defaults."
             ),
             SendFault::Header => f.write_str("What the envelope says it is for, or where to reply, isn't allowed."),
+            SendFault::Tag => {
+                f.write_str("A delivery tag goes only on a letter to one other person: never on a public or circle one, which more than one reads.")
+            }
             SendFault::TooBig => write!(f, "That is more than one envelope holds ({} MiB).", MAX_ENVELOPE >> 20),
             SendFault::Failed => f.write_str("The envelope couldn't be sealed."),
         }
@@ -200,29 +353,68 @@ impl fmt::Display for SendFault {
 
 impl std::error::Error for SendFault {}
 
-/// Seals `body` with `header`, signed by `from`, to everyone in `to` and to `from` itself. Every key in `to` must be usable at `now`: a
-/// person is never left out without being told.
+/// Seals `body` with `header`, signed by `from`, to everyone in `to` and to `from` itself: [`seal_for`] with [`Tier::Private`].
 pub fn seal(body: &[u8], header: &Header, from: &Key, to: &Recipients, now: i64) -> Result<Vec<u8>, SendFault> {
-    if to.keys().is_empty() || to.keys().len() > crate::MAX_KEYS {
-        return Err(SendFault::Recipients);
-    }
+    seal_for(body, header, from, Tier::Private(to), now)
+}
+
+/// Seals `body` with `header`, signed by `from`, for `tier`: to the public (signed only), to a circle's key and `from`, or to people's keys
+/// and `from`. Every key sealed to must be usable at `now`: a person is never left out without being told. A delivery tag
+/// ([`Header::tag`]) goes only on a private envelope to one other person.
+pub fn seal_for(body: &[u8], header: &Header, from: &Key, tier: Tier<'_>, now: i64) -> Result<Vec<u8>, SendFault> {
     if !good_app(&header.app) || header.reply.as_deref().is_some_and(|r| !good_reply(r)) {
         return Err(SendFault::Header);
     }
-    let mut keys: Vec<&Recipient> = to.keys().iter().collect();
-    if !keys.iter().any(|k| k.fingerprint == from.public.fingerprint) {
-        keys.push(&from.public);
+    let own = || guard(|| from.public.key.fingerprint().as_bytes().to_vec()).ok_or(SendFault::Failed);
+    // What each session-key packet is made to, the fingerprints the inner part names, and the signer's key when it goes inside.
+    let (mut parts, fingerprints, signer_key): (Vec<Target<'_>>, Vec<Vec<u8>>, Option<Vec<u8>>) = match tier {
+        Tier::Private(to) => {
+            if to.keys().is_empty() || to.keys().len() > crate::MAX_KEYS {
+                return Err(SendFault::Recipients);
+            }
+            if header.tag.is_some() && to.keys().iter().filter(|k| k.fingerprint != from.public.fingerprint).count() != 1 {
+                return Err(SendFault::Tag);
+            }
+            let mut keys: Vec<&Recipient> = to.keys().iter().collect();
+            if !keys.iter().any(|k| k.fingerprint == from.public.fingerprint) {
+                keys.push(&from.public);
+            }
+            let parts = keys.iter().map(|key| target(key, now)).collect::<Result<Vec<_>, _>>()?;
+            let fingerprints =
+                keys.iter().map(|k| guard(|| k.key.fingerprint().as_bytes().to_vec()).ok_or(SendFault::Failed)).collect::<Result<_, _>>()?;
+            (parts, fingerprints, None)
+        }
+        Tier::Circle(circle) => {
+            if header.tag.is_some() {
+                return Err(SendFault::Tag);
+            }
+            let mut parts = vec![circle.target(now)?];
+            let mut fingerprints = vec![circle.fingerprint_bytes.clone()];
+            // A member's own key is sealed to as well, so their sent copy reads back like any other, unless the circle's key is their own.
+            if circle.fingerprint_bytes != own()? {
+                parts.push(target(&from.public, now)?);
+                fingerprints.push(own()?);
+            }
+            (parts, fingerprints, Some(from.public.to_bytes().ok_or(SendFault::Failed)?))
+        }
+        Tier::Public => {
+            if header.tag.is_some() {
+                return Err(SendFault::Tag);
+            }
+            (Vec::new(), vec![own()?], Some(from.public.to_bytes().ok_or(SendFault::Failed)?))
+        }
+    };
+    if signer_key.as_ref().is_some_and(|k| k.len() > MAX_SIGNER_KEY) {
+        return Err(SendFault::TooBig);
     }
-    let mut parts: Vec<Target<'_>> = Vec::with_capacity(MAX_TO);
-    for key in &keys {
-        parts.push(target(key, now)?);
+    let encrypted = !parts.is_empty();
+    if encrypted {
+        // The packets nobody holds: throwaway keys of the same kind, so every packet looks alike and there are always MAX_TO.
+        while parts.len() < MAX_TO {
+            parts.push(Target::Decoy(Box::new(decoy().ok_or(SendFault::Failed)?)));
+        }
+        parts.shuffle(&mut OsRng);
     }
-    // The packets nobody holds: throwaway keys of the same kind, so every packet looks alike and there are always MAX_TO.
-    while parts.len() < MAX_TO {
-        parts.push(Target::Decoy(Box::new(decoy().ok_or(SendFault::Failed)?)));
-    }
-    parts.shuffle(&mut OsRng);
-    let fingerprints: Vec<Vec<u8>> = keys.iter().map(|k| k.key.fingerprint().as_bytes().to_vec()).collect();
     // The signing key unlocked once for all the tries, not once a try (found in the review): this copy lives only while sealing.
     let signing = guard(|| {
         let mut primary = from.secret.key.primary_key.clone();
@@ -232,10 +424,14 @@ pub fn seal(body: &[u8], header: &Header, from: &Key, to: &Recipients, now: i64)
     .ok_or(SendFault::Failed)?;
 
     let build = |pad: usize, chunk: u32| -> Result<Vec<u8>, SendFault> {
-        let inner = inner(header, &fingerprints, body, Some(pad)).ok_or(SendFault::Failed)?;
+        let inner = inner(header, &fingerprints, signer_key.as_deref(), body, Some(pad)).ok_or(SendFault::Failed)?;
         guard(|| {
             let mut message = MessageBuilder::from_bytes("", inner);
             message.partial_chunk_size(chunk).ok()?;
+            if !encrypted {
+                message.sign(&signing, Password::empty(), HashAlgorithm::Sha256);
+                return message.to_vec(OsRng).ok();
+            }
             let mut message = message.seipd_v1(OsRng, SymmetricKeyAlgorithm::AES256);
             for part in &parts {
                 let done = match part {
@@ -354,7 +550,7 @@ fn step(len: usize) -> Option<usize> {
 }
 
 /// The inner part, as CBOR. `pad` is left out when `None` (what another program, like GnuPG, may write).
-fn inner(header: &Header, to: &[Vec<u8>], body: &[u8], pad: Option<usize>) -> Option<Vec<u8>> {
+fn inner(header: &Header, to: &[Vec<u8>], signer_key: Option<&[u8]>, body: &[u8], pad: Option<usize>) -> Option<Vec<u8>> {
     let text = |s: &str| Value::Text(s.to_owned());
     let mut map = vec![
         (text("v"), Value::Integer(1.into())),
@@ -368,6 +564,12 @@ fn inner(header: &Header, to: &[Vec<u8>], body: &[u8], pad: Option<usize>) -> Op
     if let Some(answers) = header.answers {
         map.push((text("re"), Value::Bytes(answers.to_vec())));
     }
+    if let Some(tag) = header.tag {
+        map.push((text("tag"), Value::Bytes(tag.to_vec())));
+    }
+    if let Some(key) = signer_key {
+        map.push((text("key"), Value::Bytes(key.to_vec())));
+    }
     map.push((text("body"), Value::Bytes(body.to_vec())));
     if let Some(pad) = pad {
         map.push((text("pad"), Value::Bytes(vec![0; pad])));
@@ -377,14 +579,17 @@ fn inner(header: &Header, to: &[Vec<u8>], body: &[u8], pad: Option<usize>) -> Op
     Some(out)
 }
 
-/// The inner part read back: its header, the fingerprints it names, and its body. `None` for anything but exactly what [`inner`] writes,
+/// The inner part read back: its header, the fingerprints it names, the signer's key if it carries one, and its body. `None` for anything but exactly what [`inner`] writes,
 /// byte for byte: each field once, in its order, of its kind, within its limits, no fingerprint twice, the shortest encodings, and nothing
 /// after it. The signature already covers these bytes; this keeps one way to write each envelope (as the bundle does).
-fn read_inner(bytes: &[u8]) -> Option<(Header, Vec<Vec<u8>>, Vec<u8>)> {
+fn read_inner(bytes: &[u8]) -> Option<Inner> {
     guard(|| read_inner_unguarded(bytes)).flatten()
 }
 
-fn read_inner_unguarded(bytes: &[u8]) -> Option<(Header, Vec<Vec<u8>>, Vec<u8>)> {
+/// An inner part read back: its header, the fingerprints in `to`, the signer's key if it carries one, and its body.
+type Inner = (Header, Vec<Vec<u8>>, Option<Vec<u8>>, Vec<u8>);
+
+fn read_inner_unguarded(bytes: &[u8]) -> Option<Inner> {
     let mut reader = bytes;
     let value: Value = ciborium::from_reader(&mut reader).ok()?;
     if !reader.is_empty() {
@@ -392,6 +597,7 @@ fn read_inner_unguarded(bytes: &[u8]) -> Option<(Header, Vec<Vec<u8>>, Vec<u8>)>
     }
     let Value::Map(entries) = value else { return None };
     let (mut version, mut app, mut id, mut to, mut reply, mut answers, mut body, mut pad) = (None, None, None, None, None, None, None, None);
+    let (mut tag, mut signer_key) = (None, None);
     let id16 = |v: Value| match v {
         Value::Bytes(b) => <[u8; 16]>::try_from(b).ok(),
         _ => None,
@@ -405,6 +611,8 @@ fn read_inner_unguarded(bytes: &[u8]) -> Option<(Header, Vec<Vec<u8>>, Vec<u8>)>
             "to" => to.replace(value).is_none(),
             "reply" => reply.replace(value).is_none(),
             "re" => answers.replace(value).is_none(),
+            "tag" => tag.replace(value).is_none(),
+            "key" => signer_key.replace(value).is_none(),
             "body" => body.replace(value).is_none(),
             "pad" => pad.replace(value).is_none(),
             _ => false,
@@ -444,35 +652,71 @@ fn read_inner_unguarded(bytes: &[u8]) -> Option<(Header, Vec<Vec<u8>>, Vec<u8>)>
         None => None,
         Some(v) => Some(id16(v)?),
     };
+    let tag = match tag {
+        None => None,
+        Some(Value::Bytes(t)) => Some(<[u8; 32]>::try_from(t).ok()?),
+        Some(_) => return None,
+    };
+    let key = match signer_key {
+        None => None,
+        Some(Value::Bytes(k)) if !k.is_empty() && k.len() <= MAX_SIGNER_KEY => Some(k),
+        Some(_) => return None,
+    };
     let Value::Bytes(body) = body? else { return None };
     let pad = match pad {
         None => None,
         Some(Value::Bytes(p)) if p.iter().all(|b| *b == 0) => Some(p.len()),
         Some(_) => return None,
     };
-    let header = Header { app, id, reply, answers };
+    let header = Header { app, id, reply, answers, tag };
     // One way to write it: what would be written again must be what was read.
-    if inner(&header, &to, &body, pad)? != bytes {
+    if inner(&header, &to, key.as_deref(), &body, pad)? != bytes {
         return None;
     }
-    Some((header, to, body))
+    Some((header, to, key, body))
 }
 
-/// An envelope opened: what it is, who signed it and when, and what it says.
+/// An envelope opened: what it is, who signed it and when, how it was opened, and what it says.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Opened {
+    /// Its header; [`Header::tag`] is always `None` here (see [`Opened::release`]).
     pub header: Header,
     /// The signer's primary key fingerprint, in hexadecimal, as [`Recipient::fingerprint`] has it.
     pub from: String,
+    /// Whether the signer is one of the reader's contacts. Only a public or circle envelope can come from someone the reader hasn't met: it
+    /// carries the signer's key, and the reader must be shown "not met" with the fingerprint, never a name from that key.
+    pub met: bool,
     /// When it was signed, in seconds since 1970, by the sender's clock.
     pub signed_at: i64,
+    /// How it opened: which tier it was sealed for, and with which key.
+    pub via: Via,
+    /// The delivery tag's secret, when this reader should release it (`SPEC.md` §2.7): a private envelope that carried one, opened by its
+    /// recipient, not by the sender reading their own copy. Release it at a later stop, never at the drop it was opened at.
+    pub release: Option<[u8; 32]>,
     pub body: Vec<u8>,
+}
+
+/// How an envelope opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// It was public: signed, not encrypted.
+    Public,
+    /// A circle's key opened it: the circle's fingerprint ([`Circle::fingerprint`]).
+    Circle(String),
+    /// One of the reader's own keys opened it: that key's fingerprint ([`Key::fingerprint`]).
+    Key(String),
 }
 
 /// Shows who sent it and what kind it is, never what it says: a log or a test's message mustn't carry a letter.
 impl fmt::Debug for Opened {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Opened").field("app", &self.header.app).field("from", &self.from).field("body", &self.body.len()).finish_non_exhaustive()
+        f.debug_struct("Opened")
+            .field("app", &self.header.app)
+            .field("from", &self.from)
+            .field("met", &self.met)
+            .field("via", &self.via)
+            .field("body", &self.body.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -520,32 +764,51 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// Opens an envelope with whichever of `keys` it was sealed to, and checks it as the module says. `seen` answers whether an `id` was opened
-/// before; the caller records the `id` of what this gives back. `apps` are the kinds the caller knows. `now` judges a signature's own
-/// expiry.
-pub fn open(bytes: &[u8], keys: &[Key], contacts: &Recipients, apps: &[&str], seen: &dyn Fn(&[u8; 16]) -> bool, now: i64) -> Result<Opened, Refused> {
+/// Opens an envelope: a public one as it is, a sealed one with whichever of `keys` (the reader's own) or `circles` it was sealed to, and checks
+/// it as the module says. `seen` answers whether an `id` was opened before; the caller records the `id` of what this gives back. `apps` are
+/// the kinds the caller knows. `now` judges a signature's own expiry.
+///
+/// A private envelope must be signed by a contact. A public or circle one may be signed by someone the reader hasn't met: it carries the
+/// signer's key, which is checked as a contact's would be, and [`Opened::met`] says which. If that key is a contact's, the contact's copy
+/// judges it (it may know of a revocation).
+pub fn open(
+    bytes: &[u8],
+    keys: &[Key],
+    circles: &[Circle],
+    contacts: &Recipients,
+    apps: &[&str],
+    seen: &dyn Fn(&[u8; 16]) -> bool,
+    now: i64,
+) -> Result<Opened, Refused> {
     if bytes.len() > MAX_ENVELOPE {
         return Err(Refused::TooBig);
     }
-    let mut opened = None;
-    for key in keys {
-        let decrypted = guard(|| {
-            let message = Message::from_bytes(bytes).ok()?;
-            // Few session keys, so a hostile one can't make every key be unlocked thousands of times (found in reviewing the move to craft-libs).
-            if !crate::secret::few_session_keys(&message) {
-                return None;
-            }
-            message.decrypt(&key.password(), &key.secret.key).ok()
+    let parse = || guard(|| Message::from_bytes(bytes).ok()).flatten();
+    // Few session keys, so a hostile one can't make every key be unlocked thousands of times (found in reviewing the move to craft-libs).
+    let sealed = |message: &Message<'_>| crate::secret::few_session_keys(message);
+    let Some(first) = parse() else { return Err(Refused::NotForYou) };
+    let encrypted = matches!(first, Message::Encrypted { .. });
+    let opened: Option<(Via, Vec<u8>, Message<'_>)> = if !encrypted {
+        Some((Via::Public, Vec::new(), first))
+    } else {
+        drop(first);
+        let own = keys.iter().find_map(|key| {
+            let message = guard(|| parse().filter(sealed).and_then(|m| m.decrypt(&key.password(), &key.secret.key).ok())).flatten()?;
+            let fingerprint = guard(|| key.secret.key.fingerprint().as_bytes().to_vec())?;
+            Some((Via::Key(key.fingerprint().to_owned()), fingerprint, message))
+        });
+        own.or_else(|| {
+            circles.iter().find_map(|circle| {
+                let message = guard(|| parse().filter(sealed).and_then(|m| circle.decrypt(m))).flatten()?;
+                Some((Via::Circle(circle.fingerprint.clone()), circle.fingerprint_bytes.clone(), message))
+            })
         })
-        .flatten();
-        if let Some(message) = decrypted {
-            opened = Some((key, message));
-            break;
-        }
-    }
-    let Some((key, message)) = opened else { return Err(Refused::NotForYou) };
+    };
+    let Some((via, opener, message)) = opened else { return Err(Refused::NotForYou) };
+    let strangers = !matches!(via, Via::Key(_));
 
-    // Read it whole (which checks its integrity), then judge its one signature.
+    // Read it whole (which checks its integrity), then judge its one signature: by a contact's key, or, where a stranger may sign, by the key
+    // it carries.
     let read = guard(move || -> Result<ReadWhole, Refused> {
         let mut message = if message.is_compressed() { message.decompress().map_err(|_| Refused::Damaged)? } else { message };
         let mut data = Vec::new();
@@ -571,16 +834,33 @@ pub fn open(bytes: &[u8], keys: &[Key], contacts: &Recipients, apps: &[&str], se
         if signature.typ() != Some(SignatureType::Binary) || created.is_none() || expired || !strong {
             return Err(Refused::NotSigned);
         }
-        let signer = signer(&message, &signature, contacts);
-        Ok((data, signature, signer))
+        let judged = match signer(&message, &signature, contacts) {
+            Judged::Nobody if strangers => stranger(&message, &signature, &data, contacts),
+            judged => judged.map(true),
+        };
+        Ok((data, signature, judged))
     })
     .ok_or(Refused::Damaged)??;
-    let (data, signature, signer) = read;
-    let (from, from_fingerprint) = signer?;
+    let (data, signature, judged) = read;
+    let (from, from_fingerprint, met) = judged?;
 
-    let (header, to, body) = read_inner(&data).ok_or(Refused::BadInner)?;
-    let mine = guard(|| key.secret.key.fingerprint().as_bytes().to_vec()).ok_or(Refused::Damaged)?;
-    if !to.contains(&mine) || !to.contains(&from_fingerprint) {
+    let (mut header, to, signer_key, body) = read_inner(&data).ok_or(Refused::BadInner)?;
+    // A public or circle letter carries its signer's key; wherever a key is carried it is the signer's (a sender reading their own copy of a
+    // circle letter opens it with their own key). A delivery tag goes only on a private letter, which carries no key.
+    match &signer_key {
+        None if !matches!(via, Via::Key(_)) => return Err(Refused::BadInner),
+        Some(key) if fingerprint_of(key).is_none_or(|f| f != from_fingerprint) => return Err(Refused::BadInner),
+        _ => {}
+    }
+    if header.tag.is_some() && (signer_key.is_some() || !matches!(via, Via::Key(_))) {
+        return Err(Refused::BadInner);
+    }
+    // A public envelope names its signer alone; a sealed one names the key that opened it, and the signer.
+    let addressed = match via {
+        Via::Public => to == [from_fingerprint.clone()],
+        Via::Circle(_) | Via::Key(_) => to.contains(&opener) && to.contains(&from_fingerprint),
+    };
+    if !addressed {
         return Err(Refused::NotAddressedToYou);
     }
     if seen(&header.id) {
@@ -589,18 +869,62 @@ pub fn open(bytes: &[u8], keys: &[Key], contacts: &Recipients, apps: &[&str], se
     if !apps.contains(&header.app.as_str()) {
         return Err(Refused::UnknownApp);
     }
+    let release = header.tag.take().filter(|_| opener != from_fingerprint);
     let signed_at = signature.created().map_or(0, |t| i64::from(t.as_secs()));
-    Ok(Opened { header, from, signed_at, body })
+    Ok(Opened { header, from, met, signed_at, via, release, body })
 }
 
-/// What a message read whole gives: what it said, its signature, and who made it (or why no one is believed).
-type ReadWhole = (Vec<u8>, Signature, Result<(String, Vec<u8>), Refused>);
+/// What a message read whole gives: what it said, its signature, and who made it and whether they are a contact (or why no one is believed).
+type ReadWhole = (Vec<u8>, Signature, Result<(String, Vec<u8>, bool), Refused>);
 
-/// The one contact whose key made `signature` over `message` (read whole): their fingerprint, in hexadecimal and as bytes. A key counts
-/// only if it may sign then: a primary key whose newest self-signature says it signs, or a subkey bound for signing that signs back that it
-/// belongs (RFC 9580 §5.2.1), unrevoked, unexpired at the signature's time. Someone who binds another's key to theirs can't sign back with
-/// it, so their claim never counts, and can't get the real signer refused either; if two contacts' keys could both count, no one is believed.
-fn signer(message: &Message<'_>, signature: &Signature, contacts: &Recipients) -> Result<(String, Vec<u8>), Refused> {
+/// What [`signer`] found among a set of keys.
+enum Judged {
+    /// Exactly one key that may sign made it: its fingerprint, in hexadecimal and as bytes.
+    One(String, Vec<u8>),
+    /// A key made it, but none that may sign then.
+    Unusable,
+    /// Two keys that may sign could have made it.
+    Two,
+    /// None of the keys made it.
+    Nobody,
+}
+
+impl Judged {
+    /// The signer, with whether they are a contact, or why no one is believed.
+    fn map(self, met: bool) -> Result<(String, Vec<u8>, bool), Refused> {
+        match self {
+            Judged::One(hex, bytes) => Ok((hex, bytes, met)),
+            Judged::Unusable => Err(Refused::SignerUnusable),
+            Judged::Two | Judged::Nobody => Err(Refused::UnknownSigner),
+        }
+    }
+}
+
+/// The signer of a public or circle envelope that no contact's key made: the key it carries, judged as a contact's would be. If that key is
+/// a contact's (by its fingerprint), the contact's own copy didn't make the signature, so it isn't believed: the reader's copy may know of a
+/// revocation the carried one leaves out. An inner part that can't be read, or carries no key, has no signer to judge.
+fn stranger(message: &Message<'_>, signature: &Signature, data: &[u8], contacts: &Recipients) -> Result<(String, Vec<u8>, bool), Refused> {
+    let Some((_, _, Some(key), _)) = read_inner(data) else { return Err(Refused::BadInner) };
+    let carried = Recipients::parse_binary(&key).map_err(|_| Refused::BadInner)?;
+    let [one] = carried.keys() else { return Err(Refused::BadInner) };
+    if contacts.keys().iter().any(|c| c.fingerprint == one.fingerprint) {
+        return Err(Refused::SignerUnusable);
+    }
+    signer(message, signature, &carried).map(false)
+}
+
+/// The primary key fingerprint of a binary transferable public key, as bytes; `None` unless it reads as exactly one key.
+fn fingerprint_of(key: &[u8]) -> Option<Vec<u8>> {
+    let read = Recipients::parse_binary(key).ok()?;
+    let [one] = read.keys() else { return None };
+    guard(|| one.key.fingerprint().as_bytes().to_vec())
+}
+
+/// The one key of `contacts` that made `signature` over `message` (read whole). A key counts only if it may sign then: a primary key whose
+/// newest self-signature says it signs, or a subkey bound for signing that signs back that it belongs (RFC 9580 §5.2.1), unrevoked, unexpired
+/// at the signature's time. Someone who binds another's key to theirs can't sign back with it, so their claim never counts, and can't get the
+/// real signer refused either; if two keys could both count, no one is believed.
+fn signer(message: &Message<'_>, signature: &Signature, contacts: &Recipients) -> Judged {
     let at = signature.created().map_or(i64::MAX, |t| i64::from(t.as_secs()));
     let (mut verified, mut counted) = (false, None);
     for contact in contacts.keys() {
@@ -614,15 +938,15 @@ fn signer(message: &Message<'_>, signature: &Signature, contacts: &Recipients) -
         let may = key_ok && ((by_primary && primary_may_sign(&contact.key, at)) || by_sub.iter().any(|sub| subkey_may_sign(&contact.key, sub, at)));
         if may {
             if counted.is_some() {
-                return Err(Refused::UnknownSigner);
+                return Judged::Two;
             }
             counted = Some(contact);
         }
     }
     match counted {
-        Some(contact) => Ok((contact.fingerprint.clone(), contact.key.fingerprint().as_bytes().to_vec())),
-        None if verified => Err(Refused::SignerUnusable),
-        None => Err(Refused::UnknownSigner),
+        Some(contact) => Judged::One(contact.fingerprint.clone(), contact.key.fingerprint().as_bytes().to_vec()),
+        None if verified => Judged::Unusable,
+        None => Judged::Nobody,
     }
 }
 

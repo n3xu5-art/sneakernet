@@ -55,7 +55,7 @@ fn a_letter_opens_for_its_recipient_and_says_who_sent_it() {
     header.reply = Some("dtn://sn/abcdefghijklmnopqrstuvwxyz".to_owned());
     header.answers = Some([7; 16]);
     let sealed = seal(b"meet at the library", &header, &alice.key, &keys_of(&[bob]), now()).unwrap();
-    let opened = open(&sealed, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()).unwrap();
+    let opened = open(&sealed, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()).unwrap();
     assert_eq!(opened.body, b"meet at the library");
     assert_eq!(opened.header, header);
     assert_eq!(opened.from, keys_of(&[alice]).keys()[0].fingerprint());
@@ -66,7 +66,7 @@ fn a_letter_opens_for_its_recipient_and_says_who_sent_it() {
 fn the_sender_can_read_their_own_copy() {
     let (alice, bob, _) = people();
     let sealed = seal(b"sent", &note(), &alice.key, &keys_of(&[bob]), now()).unwrap();
-    let opened = open(&sealed, std::slice::from_ref(&alice.key), &keys_of(&[alice]), APPS, &never, now()).unwrap();
+    let opened = open(&sealed, std::slice::from_ref(&alice.key), &[], &keys_of(&[alice]), APPS, &never, now()).unwrap();
     assert_eq!(opened.body, b"sent");
 }
 
@@ -121,7 +121,7 @@ fn no_key_id_is_written() {
 fn someone_else_cant_open_it() {
     let (alice, bob, carol) = people();
     let sealed = seal(b"x", &note(), &alice.key, &keys_of(&[bob]), now()).unwrap();
-    assert_eq!(open(&sealed, std::slice::from_ref(&carol.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotForYou));
+    assert_eq!(open(&sealed, std::slice::from_ref(&carol.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotForYou));
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn a_changed_byte_is_refused() {
     for at in [sealed.len() - 5, sealed.len() / 2, sealed.len() - 40] {
         let mut changed = sealed.clone();
         changed[at] ^= 0x40;
-        let got = open(&changed, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now());
+        let got = open(&changed, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now());
         assert!(matches!(got, Err(Refused::Damaged | Refused::NotForYou)), "{at}: {got:?}");
     }
 }
@@ -140,16 +140,16 @@ fn a_changed_byte_is_refused() {
 fn a_stranger_signed_it() {
     let (alice, bob, carol) = people();
     let sealed = seal(b"x", &note(), &alice.key, &keys_of(&[bob]), now()).unwrap();
-    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &keys_of(&[carol]), APPS, &never, now()), Err(Refused::UnknownSigner));
+    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &keys_of(&[carol]), APPS, &never, now()), Err(Refused::UnknownSigner));
 }
 
 #[test]
 fn seen_before_and_unknown_kinds_are_refused() {
     let (alice, bob, _) = people();
     let sealed = seal(b"x", &note(), &alice.key, &keys_of(&[bob]), now()).unwrap();
-    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &|_| true, now()), Err(Refused::Seen));
+    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &|_| true, now()), Err(Refused::Seen));
     let other = seal(b"x", &Header::new("chess").unwrap(), &alice.key, &keys_of(&[bob]), now()).unwrap();
-    assert_eq!(open(&other, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::UnknownApp));
+    assert_eq!(open(&other, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::UnknownApp));
 }
 
 /// Signed by `by`, encrypted to `to` (named by their keys), with `inner` as it is: what someone other than this module could write.
@@ -179,7 +179,7 @@ fn one_with_more_session_keys_than_are_tried_is_refused_without_trying_them() {
         message.encrypt_to_key_anonymous(OsRng, sub).unwrap();
     }
     let many = message.to_vec(OsRng).unwrap();
-    assert_eq!(open(&many, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotForYou));
+    assert_eq!(open(&many, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotForYou));
 }
 
 fn fingerprint(p: &Person) -> Vec<u8> {
@@ -190,23 +190,23 @@ fn fingerprint(p: &Person) -> Vec<u8> {
 fn a_letter_to_someone_else_sealed_again_to_you_is_refused() {
     // Bob opens Alice's letter to him and seals what she signed to Carol, so that it reads "from Alice".
     let (alice, bob, carol) = people();
-    let inner_bytes = inner(&note(), &[fingerprint(alice), fingerprint(bob)], b"for Bob only", None).unwrap();
+    let inner_bytes = inner(&note(), &[fingerprint(alice), fingerprint(bob)], None, b"for Bob only", None).unwrap();
     let forwarded = hand_made(inner_bytes, Some(&alice.key), &keys_of(&[carol]));
-    assert_eq!(open(&forwarded, std::slice::from_ref(&carol.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotAddressedToYou));
+    assert_eq!(open(&forwarded, std::slice::from_ref(&carol.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotAddressedToYou));
 }
 
 #[test]
 fn an_unsigned_one_is_refused() {
     let (_, bob, _) = people();
-    let inner_bytes = inner(&note(), &[fingerprint(bob)], b"anonymous", None).unwrap();
+    let inner_bytes = inner(&note(), &[fingerprint(bob)], None, b"anonymous", None).unwrap();
     let unsigned = hand_made(inner_bytes, None, &keys_of(&[bob]));
-    assert_eq!(open(&unsigned, std::slice::from_ref(&bob.key), &keys_of(&[bob]), APPS, &never, now()), Err(Refused::NotSigned));
+    assert_eq!(open(&unsigned, std::slice::from_ref(&bob.key), &[], &keys_of(&[bob]), APPS, &never, now()), Err(Refused::NotSigned));
 }
 
 #[test]
 fn an_inner_part_that_isnt_exactly_ours_is_refused() {
     let (alice, bob, _) = people();
-    let good = inner(&note(), &[fingerprint(bob)], b"x", None).unwrap();
+    let good = inner(&note(), &[fingerprint(bob)], None, b"x", None).unwrap();
     let mut extra = good.clone();
     extra.push(0); // something after the map
     let mut with_unknown = Vec::new();
@@ -218,7 +218,7 @@ fn an_inner_part_that_isnt_exactly_ours_is_refused() {
     ciborium::into_writer(&Value::Map(entries), &mut with_unknown).unwrap();
     for bad in [extra, with_unknown, b"not cbor".to_vec()] {
         let sealed = hand_made(bad, Some(&alice.key), &keys_of(&[bob]));
-        assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::BadInner));
+        assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::BadInner));
     }
 }
 
@@ -233,7 +233,7 @@ fn sealing_refuses_what_it_cant_do() {
 #[test]
 fn nothing_too_large_is_read() {
     let (alice, bob, _) = people();
-    assert_eq!(open(&vec![0; MAX_ENVELOPE + 1], std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::TooBig));
+    assert_eq!(open(&vec![0; MAX_ENVELOPE + 1], std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::TooBig));
 }
 
 proptest! {
@@ -247,7 +247,7 @@ proptest! {
     #[test]
     fn opening_never_panics(bytes in proptest::collection::vec(any::<u8>(), 0..2048)) {
         let (alice, bob, _) = people();
-        let _ = open(&bytes, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now());
+        let _ = open(&bytes, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now());
     }
 }
 
@@ -299,13 +299,13 @@ fn gnupg_reads_envelopes_and_envelopes_read_gnupg() {
         assert!(status.contains(line), "{line} missing: {status}");
     }
     assert!(!status.contains("[GNUPG:] BADSIG") && !status.contains("[GNUPG:] DECRYPTION_FAILED"), "{status}");
-    let (_, _, body) = read_inner(&std::fs::read(home.join("ours.out")).unwrap()).unwrap();
+    let (_, _, _, body) = read_inner(&std::fs::read(home.join("ours.out")).unwrap()).unwrap();
     assert_eq!(body, b"to Bob, from Alice");
 
     // GnuPG's, with hidden recipients and its compression, opened here. Now GnuPG needs Alice's secret key, to sign as her.
     std::fs::write(home.join("alice.sec"), &alice.made.secret).unwrap();
     assert!(gpg(&["--import", &path("alice.sec")]).unwrap().status.success());
-    let inner_bytes = inner(&note(), &[fingerprint(alice), fingerprint(bob)], b"from GnuPG", None).unwrap();
+    let inner_bytes = inner(&note(), &[fingerprint(alice), fingerprint(bob)], None, b"from GnuPG", None).unwrap();
     std::fs::write(home.join("inner"), inner_bytes).unwrap();
     let out = gpg(&[
         "--throw-keyids",
@@ -322,7 +322,7 @@ fn gnupg_reads_envelopes_and_envelopes_read_gnupg() {
     .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let theirs = std::fs::read(home.join("theirs.gpg")).unwrap();
-    let opened = open(&theirs, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()).unwrap();
+    let opened = open(&theirs, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()).unwrap();
     assert_eq!(opened.body, b"from GnuPG");
 
     // Dave's key is made by GnuPG (Ed25519, as `--quick-gen-key` makes by default), which also writes a revocation for it. His letter
@@ -334,12 +334,12 @@ fn gnupg_reads_envelopes_and_envelopes_read_gnupg() {
     assert!(gpg(&["--quick-add-key", &dave, "cv25519", "encr", "never"]).unwrap().status.success());
     let dave_public = gpg(&["--armor", "--export", &dave]).unwrap().stdout;
     let dave_bytes: Vec<u8> = (0..dave.len()).step_by(2).map(|i| u8::from_str_radix(&dave[i..i + 2], 16).unwrap()).collect();
-    std::fs::write(home.join("inner"), inner(&note(), &[dave_bytes, fingerprint(bob)], b"from GnuPG", None).unwrap()).unwrap();
+    std::fs::write(home.join("inner"), inner(&note(), &[dave_bytes, fingerprint(bob)], None, b"from GnuPG", None).unwrap()).unwrap();
     let out =
         gpg(&["--throw-keyids", "--sign", "--encrypt", "-u", &dave, "-r", &bob.made.fingerprint, "-o", &path("dave.gpg"), &path("inner")]).unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let from_dave = std::fs::read(home.join("dave.gpg")).unwrap();
-    let opened = open(&from_dave, std::slice::from_ref(&bob.key), &Recipients::parse(&dave_public).unwrap(), APPS, &never, now()).unwrap();
+    let opened = open(&from_dave, std::slice::from_ref(&bob.key), &[], &Recipients::parse(&dave_public).unwrap(), APPS, &never, now()).unwrap();
     assert_eq!(opened.body, b"from GnuPG");
     assert_eq!(opened.from, dave);
     // Signed with a signing subkey of Dave's, which GnuPG binds with a back-signature: still from Dave.
@@ -359,7 +359,8 @@ fn gnupg_reads_envelopes_and_envelopes_read_gnupg() {
             .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let with_sub = Recipients::parse(&gpg(&["--armor", "--export", &dave]).unwrap().stdout).unwrap();
-    let opened = open(&std::fs::read(home.join("dave-sub.gpg")).unwrap(), std::slice::from_ref(&bob.key), &with_sub, APPS, &never, now()).unwrap();
+    let opened =
+        open(&std::fs::read(home.join("dave-sub.gpg")).unwrap(), std::slice::from_ref(&bob.key), &[], &with_sub, APPS, &never, now()).unwrap();
     assert_eq!(opened.from, dave);
     // A key that encrypts on a NIST curve (GnuPG makes one when asked) would show among the session keys, so sealing to it is refused.
     let out = gpg(&["--quick-gen-key", "Erin", "nistp256", "sign", "never"]).unwrap();
@@ -375,7 +376,7 @@ fn gnupg_reads_envelopes_and_envelopes_read_gnupg() {
     std::fs::write(home.join("dave.rev"), revocation).unwrap();
     assert!(gpg(&["--import", &path("dave.rev")]).unwrap().status.success());
     let revoked = Recipients::parse(&gpg(&["--armor", "--export", &dave]).unwrap().stdout).unwrap();
-    assert_eq!(open(&from_dave, std::slice::from_ref(&bob.key), &revoked, APPS, &never, now()), Err(Refused::SignerUnusable));
+    assert_eq!(open(&from_dave, std::slice::from_ref(&bob.key), &[], &revoked, APPS, &never, now()), Err(Refused::SignerUnusable));
     let _ = Command::new("gpgconf").env("GNUPGHOME", &home).args(["--kill", "all"]).output();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -412,17 +413,17 @@ fn nobody_can_take_credit_for_another_persons_letters() {
     let sealed = seal(b"from Alice, really", &note(), &alice.key, &keys_of(&[bob]), now()).unwrap();
     for both in [format!("{mallory_public}\n{}", alice.made.public), format!("{}\n{mallory_public}", alice.made.public)] {
         let contacts = Recipients::parse(both.as_bytes()).unwrap();
-        assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &contacts, APPS, &never, now()).unwrap().from, alice.made.fingerprint);
+        assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &contacts, APPS, &never, now()).unwrap().from, alice.made.fingerprint);
     }
     let only_mallory = Recipients::parse(mallory_public.as_bytes()).unwrap();
-    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &only_mallory, APPS, &never, now()), Err(Refused::SignerUnusable));
+    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &only_mallory, APPS, &never, now()), Err(Refused::SignerUnusable));
 }
 
 #[test]
 fn a_text_signature_is_refused() {
     // Found in the review: a text signature treats line ends as one, so it would cover more than one inner part.
     let (alice, bob, _) = people();
-    let inner_bytes = inner(&note(), &[fingerprint(alice), fingerprint(bob)], b"x", None).unwrap();
+    let inner_bytes = inner(&note(), &[fingerprint(alice), fingerprint(bob)], None, b"x", None).unwrap();
     let mut message = MessageBuilder::from_bytes("", inner_bytes).seipd_v1(OsRng, SymmetricKeyAlgorithm::AES256);
     let bobs = keys_of(&[bob]);
     let Ok((Part::Subkey(sub), _)) = bobs.keys()[0].part(now()) else { panic!("a subkey") };
@@ -430,13 +431,13 @@ fn a_text_signature_is_refused() {
     message.sign_text();
     message.sign(&alice.key.secret.key.primary_key, alice.key.password(), HashAlgorithm::Sha256);
     let sealed = message.to_vec(OsRng).unwrap();
-    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotSigned));
+    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotSigned));
 }
 
 #[test]
 fn the_inner_part_has_one_way_to_be_written() {
     let (alice, bob, _) = people();
-    let good = inner(&note(), &[fingerprint(alice), fingerprint(bob)], b"x", Some(3)).unwrap();
+    let good = inner(&note(), &[fingerprint(alice), fingerprint(bob)], None, b"x", Some(3)).unwrap();
     assert!(read_inner(&good).is_some());
     // The same map with `v` written long (0x18 0x01 for 1): ciborium reads it, the envelope doesn't.
     let at = good.windows(2).position(|w| w == [0x61, b'v']).unwrap() + 2;
@@ -446,15 +447,15 @@ fn the_inner_part_has_one_way_to_be_written() {
     long[0] = good[0];
     assert!(read_inner(&long).is_none());
     // A fingerprint twice.
-    assert!(read_inner(&inner(&note(), &[fingerprint(bob), fingerprint(bob)], b"x", None).unwrap()).is_none());
+    assert!(read_inner(&inner(&note(), &[fingerprint(bob), fingerprint(bob)], None, b"x", None).unwrap()).is_none());
 }
 
 #[test]
 fn a_letter_must_name_its_signer() {
     let (alice, bob, _) = people();
-    let inner_bytes = inner(&note(), &[fingerprint(bob)], b"x", None).unwrap();
+    let inner_bytes = inner(&note(), &[fingerprint(bob)], None, b"x", None).unwrap();
     let sealed = hand_made(inner_bytes, Some(&alice.key), &keys_of(&[bob]));
-    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotAddressedToYou));
+    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::NotAddressedToYou));
 }
 
 #[test]
@@ -483,5 +484,8 @@ fn a_refreshed_key_still_opens_older_letters() {
         config.sign_certification(&secret.primary_key, &secret.primary_key.public_key(), &alice.key.password(), Tag::UserId, &user).unwrap();
     public.details.users[0].signatures.push(refresh);
     let refreshed = Recipients::parse(public.to_armored_string(ArmorOptions::default()).unwrap().as_bytes()).unwrap();
-    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &refreshed, APPS, &never, now()).unwrap().from, alice.made.fingerprint);
+    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[], &refreshed, APPS, &never, now()).unwrap().from, alice.made.fingerprint);
 }
+
+#[path = "tier_tests.rs"]
+mod tiers;

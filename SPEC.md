@@ -1,8 +1,8 @@
-# Sneakernet bundle, folder, envelope, `sn` and QR and paper: specification (SN-1a, SN-1b, SN-1c, SN-2a)
+# Sneakernet bundle, folder, envelope, `sn` and QR and paper: specification (SN-1a, SN-1b, SN-1c, SN-2a, SN-10)
 
 This is what `sneakernet-bundle` and `sneakernet-folder` build and read today. The reasons are in n3xu5's
 `docs/design/SNEAKERNET.md` (§3, §4.1). Where this text and the code disagree, the tests in `crates/*/tests` say which is right, and one
-of them is a bug. The envelope (what is inside the payload) is §4 (SN-1b); the contact card, the safety number and the `sn` program are §5 and §6 (SN-1c); the QR and paper bearer is §7 (SN-2a).
+of them is a bug. The envelope (what is inside the payload) is §4 (SN-1b); the contact card, the safety number and the `sn` program are §5 and §6 (SN-1c); the QR and paper bearer is §7 (SN-2a); the drop blocks (§2.7) and the envelope's three tiers (§4.6) are SN-10.
 
 The words "must" and "refused" are meant exactly: a reader that finds a bundle breaking a "must" refuses the **whole bundle** and says
 which rule, using the name in the right-hand column of §2.2 (the `Refused` type). No refusal includes any of the bundle's bytes.
@@ -38,6 +38,8 @@ The bundle is one CBOR indefinite-length array (`9f` ... `ff`, RFC 9171 §4.1) o
 | | lifetime | milliseconds, at most 31,536,000,000 (365 days); 30 days (2,592,000,000) by default |
 | Bundle Age (type 7, number 3) | age in ms | **only** when the creation time is 0; 0 when made |
 | Hop Count (type 10, number 2) | `[limit, count]` | `[16, 0]` when made; the count never exceeds the limit |
+| Postage (type 192, number 4) | 8 bytes: a nonce | **optional**; at most one (§2.7) |
+| Delivery tag (type 193, number 5) | 16 bytes: a tag | **optional**; at most one (§2.7) |
 | Payload (type 1, number 1) | the payload | **last**; exactly one |
 
 All blocks other than the primary have block flags 0 and no CRC. The destination's scheme is `dtn`, node `sn`.
@@ -80,12 +82,17 @@ All blocks other than the primary have block flags 0 and no CRC. The destination
 | The count is over the limit | `HopsExceeded` |
 | No payload block | `NoPayload` |
 | More than one payload block | `ManyPayloads` |
+| A postage block that isn't 8 bytes, or whose stamp is worth 0 bits (§2.7) | `BadPostage` |
+| More than one postage block | `ManyPostages` |
+| A delivery tag block that isn't 16 bytes | `BadTag` |
+| More than one delivery tag block | `ManyTags` |
 | A block of any other type | `OtherBlock` |
 | The last block isn't the payload | `PayloadNotLast` |
 | RFC 9171 finds it invalid in some other way (block numbers repeat, a block's CRC is wrong) | `Malformed` |
 | Valid, but not exactly what this format writes (§2.4) | `NotCanonical` |
 
-(`NoRandomness` is not a rule: it is what `Bundle::new` and `Mailbox::random` say when the system gives no random numbers.)
+(`NoRandomness` is not a rule: it is what `Bundle::new` and `Mailbox::random` say when the system gives no random numbers. Nor is
+`NotStamped`: it is what `Bundle::stamp` says when asked for 0 bits or more than `MAX_STAMP`, 32.)
 
 A bundle that breaks several rules is refused for one of them; which one is not part of the format. `Bundle::new` applies the lifetime
 and size rules too (`LifetimeTooLong`, `TooBig`), so what `new` returns always decodes.
@@ -107,8 +114,9 @@ integers and block flags that RFC 9171 allows but this format never writes.
 
 ### 2.5 What a carrier sees
 
-The bytes of the bundle: its size, the day (or nothing), the lifetime, the mailbox (or that it is blind) and 64 random bits of sequence
-number. Not who sent it, who it is for, what it is, how many recipients there are, or the time of day.
+The bytes of the bundle: its size, the day (or nothing), the lifetime, the mailbox (or that it is blind), 64 random bits of sequence
+number, how much postage it paid, and its delivery tag if it has one. Not who sent it, who it is for, what it is, how many recipients there
+are, or the time of day. A public envelope (§4.6) is readable by anyone who looks: public means public.
 
 ### 2.6 Example
 
@@ -139,6 +147,47 @@ Taken apart:
   85 01 01 00 00 45 68656c6c6f        payload block: type 1, number 1, flags 0, no CRC, data "hello"
 ff                                    end of the array
 ```
+
+### 2.7 The drop blocks (SN-10)
+
+Two extension blocks make shared drops survivable (n3xu5-rs `docs/design/SNEAKERNET-DROPS.md` §4). Both are optional, of block types from
+the range RFC 9171 §9.1 leaves for private use, with block flags 0 and no CRC like every block here, and both are refused whole when
+malformed. Their data is raw bytes, not CBOR.
+
+**Postage** (type 192) is a proof of work a full drop keeps bundles by: the most postage per byte stays. Its data is an 8-byte nonce. A
+stamp is made over every field of the bundle that a carrier can't change without making another bundle, and none that changes on the way:
+
+```
+stamped = SHA-256( "sneakernet postage v1" || 0x00
+                 || len(service) as 8 bytes, big-endian || service      the mailbox's 26 letters, or "~drop"
+                 || creation time in ms, 8 bytes, big-endian            0 for a bundle with no date
+                 || sequence number, 8 bytes, big-endian
+                 || lifetime in ms, 8 bytes, big-endian
+                 || 0x01 || the 16-byte tag, or 0x00 when there is none
+                 || SHA-256(payload) )
+worth   = the leading zero bits of SHA-256( stamped || nonce )
+```
+
+The bundle's **postage** is `worth`, in bits; a bundle with no postage block has 0. A postage block worth 0 bits is refused (`BadPostage`):
+it would be a second way to have none. Checking a stamp costs a hash of the payload and one of 40 bytes, so a handheld can check every
+bundle on a drop. Making one worth `d` bits costs about `2^d` of the small hashes: a drop asks around 20 (about a second on a phone).
+`Bundle::stamp(bits)` makes one, from a random nonce up; adding or changing the tag (`Bundle::with_tag`) takes any stamp away, since the
+stamp is made over it.
+
+*Why every field and not the payload and the day alone, as the design had it* (found in writing SN-10): over those two, one paid bundle
+sent again with new sequence numbers would be many paid bundles, each with a file name of its own on a drop. The hop count and the age are
+left out because they change as the bundle travels.
+
+**The delivery tag** (type 193) lets every holder let a delivered bundle go. Its data is 16 bytes: the first 16 of
+`SHA-256("sneakernet delivery tag v1" || 0x00 || r)`, where `r` is 32 random bytes the sender puts inside the envelope (`tag`, §4.2).
+When the recipient opens it, their device later releases `r` (as an empty file named by its 64 lowercase hex digits in a drop's `tags/`,
+SN-11), and anyone who sees `r` hashes it and drops the bundle whose tag it is. A tag goes only on a private envelope to one other person:
+a circle or the public would release it at the first reader (§4.6).
+
+What a tag costs: a watcher at the drop where `r` appears learns that the bundle's recipient passed by. The device releases it at a later
+stop among its next few, never at the drop it opened it at, and a person who says their drops are watched turns tags off (design §4.2).
+
+A tagged or stamped bundle is read by a reader of SN-1a as `OtherBlock`: these blocks are new in SN-10.
 
 ## 3. The folder
 
@@ -209,7 +258,7 @@ To leave something for someone, tell `sn` to send to this folder. You don't need
 
 ## 4. The envelope
 
-A bundle's payload is one **envelope**: a binary OpenPGP message (RFC 9580). `sneakernet-seal` with its `secret` feature writes and
+A bundle's payload is one **envelope**: a binary OpenPGP message (RFC 9580), in one of three tiers (§4.6): public, circle or private. `sneakernet-seal` with its `secret` feature writes and
 reads it (`envelope::seal`, `envelope::open`). The why is n3xu5-rs `docs/design/SNEAKERNET.md` §5.2; what changed from the design in the
 review of SN-1b is said where it applies.
 
@@ -243,6 +292,8 @@ lengths), and nothing after it:
 | `to` | array of bytes (20 or 32) | The fingerprint of every key it was sealed to, the sender's own among them; 1 to 9, none twice |
 | `reply` | text, optional | A mailbox to reply to: 1 to 64 printable ASCII characters |
 | `re` | bytes (16), optional | The `id` this answers |
+| `tag` | bytes (32), optional | The delivery tag's secret `r` (§2.7): only in a private envelope to one other person, and never beside `key` |
+| `key` | bytes, optional | The signer's public key, a binary transferable public key (RFC 9580 §10.1), 1 to 65,536 bytes: in every public and circle envelope, never with `tag` (§4.6) |
 | `body` | bytes | What it carries |
 | `pad` | bytes, optional | Zeros; written by `seal`, may be absent from what other programs write |
 
@@ -291,6 +342,54 @@ signing subkey GnuPG made, a NIST key refused for sealing, and a key GnuPG made 
 `secret::make_key` makes version 4 keys: Ed25519 to certify and sign, a Curve25519 subkey to encrypt to, each part protected with the
 passphrase (AES-256, iterated and salted SHA-256). Keys GnuPG makes with its defaults work too. **Not post-quantum** (design §6): the
 opt-in post-quantum keys are queue row 78, and will need their own packet kind in 4.1.
+
+### 4.6 Tiers (SN-10)
+
+Who may read is decided by the envelope alone (n3xu5-rs `docs/design/SNEAKERNET-DROPS.md` §3.5). All three are this one envelope;
+`envelope::seal_for` takes the tier, and `envelope::seal` is the private one.
+
+| Tier | Layout | `to` | `key` | Who opens it |
+|---|---|---|---|---|
+| **Public** | Not encrypted: One-Pass Signature, Literal Data, Signature, padded to a step (4.3) like the rest | The signer's fingerprint alone | Required | Anyone, with no key |
+| **Circle** | As 4.1: nine packets, one to the circle's key, one to the sender's, seven to throwaway keys | The circle key's fingerprint and the sender's | Required | Whoever holds the circle's key |
+| **Private** | As 4.1 | Each recipient's and the sender's | Never | The recipients, and the sender's own copy |
+
+**A circle's key** is one Curve25519 key that every member can open with, in one of two ways:
+
+- **A key handed on** (by introduction, SNEAKERNET §5.3): an OpenPGP secret key like any other, protected by a passphrase, that every
+  member holds (`Circle::of_key`).
+- **A secret handed over in person** (by QR or NFC: the "link"): 32 random bytes (`HandedSecret`) that make the key (`Circle::handed`).
+  The key is a version 4 ECDH Curve25519 key made at time 0, whose secret scalar is
+  `SHA-256("sneakernet circle secret v1" || 0x00 || secret)`, clamped as X25519 clamps (RFC 7748 §5). The same secret always makes the
+  same key and fingerprint.
+
+*Why a key and not OpenPGP's passphrase packet, as the design had it* (found in writing SN-10): a symmetric-key session packet (RFC 9580
+§5.3) looks nothing like the nine public-key ones, so a carrier would see which envelopes are for a circle by link. Made into a key, the
+handed secret's packet is the same kind and length as every other, and a carrier still can't tell a letter from a newsletter. The cost is
+that GnuPG can't open a circle letter from the secret alone; it opens one given the circle's key.
+
+**Signers not met.** A private envelope must be signed by a contact (4.4). A public or circle one may be signed by someone the reader
+hasn't met: it carries the signer's key, and the signature is judged against that key by every rule a contact's key is judged by. The
+reader is told whether the signer was met (`Opened::met`) and must show "not met" with the fingerprint, never a name from a key it was
+handed. If the carried key's fingerprint is a contact's but the contact's own copy didn't make the signature, it is refused
+(`SignerUnusable`): the reader's copy may know of a revocation the carried one leaves out.
+
+**Opening**, beside 4.4:
+
+| Check | Refused as |
+|---|---|
+| Not encrypted: it is public, and no key is tried. Encrypted: the reader's own keys are tried first, then their circles' | `NotForYou` |
+| A public or circle one carries `key`; any `key` carried is the signer's | `BadInner` |
+| `tag` only in one opened with the reader's own key, and never beside `key` | `BadInner` |
+| A public one's `to` is the signer's fingerprint alone; a circle one's names the circle's key and the signer | `NotAddressedToYou` |
+
+So a letter can't move between tiers: a circle letter sealed again to a person doesn't name them; published, it names more than its
+signer; a private letter published names its recipient; a public one sealed to a circle doesn't name the circle. What opened it is
+`Opened::via` (public, which circle, or which of the reader's keys). Its tag's secret is `Opened::release`, given only when the reader
+isn't the signer (a sender's own copy isn't a delivery); `Opened::header.tag` is always empty.
+
+A public envelope written by GnuPG (`gpg --sign`, compressed as it does) over an inner part of 4.2 opens, and GnuPG verifies what
+`seal_for` writes for the public: the test `gnupg_reads_public_letters_and_public_letters_read_gnupg`.
 
 ## 5. The contact card and the safety number
 
