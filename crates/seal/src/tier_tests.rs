@@ -11,7 +11,7 @@ fn circle_person() -> &'static Person {
 
 /// A member's copy of the circle's key, unlocked from what they were handed.
 fn circle_by_key() -> Circle {
-    Circle::of_key(Key::unlock(&circle_person().made.secret, PASS).unwrap())
+    Circle::of_key(Key::unlock(&circle_person().made.secret, PASS).unwrap()).unwrap()
 }
 
 fn handed(byte: u8) -> Circle {
@@ -129,7 +129,10 @@ fn a_letter_cant_move_between_tiers() {
     // The same, published: a public letter names its signer alone.
     let published = hand_made_public(circle_inner, &alice.key);
     assert_eq!(open(&published, &[], &[], &keys_of(&[carol]), APPS, &never, now()), Err(Refused::NotAddressedToYou));
-    // A private letter to Bob, published: it names Bob, so it isn't public.
+    // A private letter to Bob as one really is (no key carried), published: refused for carrying no key.
+    let real = inner(&note(), &[fingerprint(bob), fingerprint(alice)], None, b"for Bob only", None).unwrap();
+    assert_eq!(open(&hand_made_public(real, &alice.key), &[], &[], &keys_of(&[alice]), APPS, &never, now()), Err(Refused::BadInner));
+    // One that also carried a key, published: it names Bob, so it isn't public.
     let letter = inner(&note(), &[fingerprint(bob), fingerprint(alice)], Some(&key_bytes(alice)), b"for Bob only", None).unwrap();
     assert_eq!(open(&hand_made_public(letter, &alice.key), &[], &[], &keys_of(&[bob]), APPS, &never, now()), Err(Refused::NotAddressedToYou));
     // A public letter sealed to a circle: it doesn't name the circle.
@@ -273,3 +276,50 @@ fn gnupg_reads_public_letters_and_public_letters_read_gnupg() {
     assert_eq!((opened.body.as_slice(), opened.met, opened.via), (&b"signed by GnuPG"[..], false, Via::Public));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn a_circle_key_is_never_the_senders_own() {
+    let (alice, bob, _) = people();
+    // Sealed by `seal_for`: refused, since the inner part would be a public letter's.
+    let own = Circle::of_key(Key::unlock(&alice.made.secret, PASS).unwrap()).unwrap();
+    assert_eq!(seal_for(b"x", &note(), &alice.key, Tier::Circle(&own), now()), Err(SendFault::OwnCircle));
+    // Made by hand, sealed to Alice's key as a circle: a member holding it as a circle refuses it.
+    let inner_bytes = inner(&note(), &[fingerprint(alice)], Some(&key_bytes(alice)), b"x", None).unwrap();
+    let sealed = hand_made(inner_bytes, Some(&alice.key), &keys_of(&[alice]));
+    assert_eq!(open(&sealed, std::slice::from_ref(&bob.key), &[own], &keys_of(&[bob]), APPS, &never, now()), Err(Refused::NotAddressedToYou));
+}
+
+#[test]
+fn more_negative_cases() {
+    let (alice, bob, _) = people();
+    // A tag on a letter only to oneself: no one else to deliver to.
+    let mut header = note();
+    header.tag = Some([2; 32]);
+    assert_eq!(seal(b"x", &header, &alice.key, &keys_of(&[alice]), now()), Err(SendFault::Tag));
+    // A public letter carrying a secret key: no signer is read from it.
+    let secret_inner = inner(&note(), &[fingerprint(alice)], Some(alice.made.secret.as_bytes()), b"x", None).unwrap();
+    assert_eq!(open(&hand_made_public(secret_inner, &alice.key), &[], &[], &keys_of(&[bob]), APPS, &never, now()), Err(Refused::BadInner));
+    // A carried key over the size limit isn't read as an inner part at all.
+    let big = inner(&note(), &[fingerprint(alice)], Some(&vec![0x99; MAX_SIGNER_KEY + 1]), b"x", None).unwrap();
+    assert_eq!(open(&hand_made_public(big, &alice.key), &[], &[], &keys_of(&[bob]), APPS, &never, now()), Err(Refused::BadInner));
+}
+
+/// The key a handed secret makes, pinned: an rPGP upgrade that read the scalar another way, or chose other KDF parameters, would strand
+/// every circle made by link (found in the review of SN-10). The public point is also checked against X25519 itself.
+#[test]
+fn a_handed_secret_makes_a_known_key() {
+    let circle = handed(0x42);
+    let CirclePart::Handed(public) = &circle.part else { panic!("handed") };
+    let PublicParams::ECDH(pgp::types::EcdhPublicParams::Curve25519Legacy { p, hash, alg_sym, .. }) = public.public_params() else { panic!("ecdh") };
+    let mut scalar: [u8; 32] = Sha256::new().chain_update(HANDED_LABEL).chain_update([0x42; 32]).finalize().into();
+    scalar[0] &= 248;
+    scalar[31] &= 127;
+    scalar[31] |= 64;
+    let expected = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(scalar));
+    assert_eq!(p.as_bytes(), expected.as_bytes());
+    assert_eq!((*hash, *alg_sym), (HashAlgorithm::Sha256, SymmetricKeyAlgorithm::AES128));
+    assert_eq!(circle.fingerprint(), KNOWN_FINGERPRINT);
+}
+
+/// The fingerprint of the key the secret of 32 bytes of 0x42 makes (version 4, made at time 0).
+const KNOWN_FINGERPRINT: &str = "1F02148E885FA55E04D5316C68762CAB4273E829";

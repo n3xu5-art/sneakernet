@@ -98,8 +98,8 @@ fn a_stamp_moved_to_another_bundle_pays_nothing_there() {
         let CanonicalData::Unknown(data) = parsed.canonicals[block_of(&parsed, POSTAGE_BLOCK)].data().clone() else { panic!() };
         data
     };
-    // Each change is one a flooder would make to turn one paid bundle into many: a new sequence number, another lifetime, another tag,
-    // another payload. Over each, the old nonce is (nearly always) worth too little; it must never be worth what it was by design, so
+    // Each change is one a flooder would make to turn one paid bundle into many: a new sequence number, another lifetime, another mailbox,
+    // another day, another tag, another payload. Over each, the old nonce is (nearly always) worth too little; it must never be worth what it was by design, so
     // it is judged here on the claim the stamp made: at least 8 bits. With 8 bits a nonce has a 1 in 256 chance by luck, so each change
     // is tried with a few values and must lose the stamp on most of them.
     let mut kept = 0;
@@ -113,6 +113,14 @@ fn a_stamp_moved_to_another_bundle_pays_nothing_there() {
                 )
             }),
             changed(bytes.clone(), |b| b.primary.lifetime = Duration::from_secs(86_400 * (i + 1))),
+            changed(bytes.clone(), |b| {
+                let other = Mailbox::from_bytes([i as u8 + 20; 16]).to_string();
+                b.primary.destination = bp7::eid::EndpointID::with_dtn(other.trim_start_matches("dtn:")).unwrap();
+            }),
+            changed(bytes.clone(), |b| {
+                let at = b.primary.creation_timestamp.dtntime() + i * 86_400_000;
+                b.primary.creation_timestamp = bp7::dtntime::CreationTimestamp::with_time_and_seq(at, b.primary.creation_timestamp.seqno());
+            }),
             changed(bytes.clone(), |b| {
                 let at = block_of(b, TAG_BLOCK);
                 b.canonicals[at].set_data(CanonicalData::Unknown(DeliveryTag::of(&[i as u8 + 10; 32]).as_bytes().to_vec()));

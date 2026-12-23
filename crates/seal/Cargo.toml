@@ -24,6 +24,7 @@ zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+x25519-dalek = { workspace = true }
 
 [lints]
 workspace = true

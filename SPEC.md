@@ -160,7 +160,7 @@ stamp is made over every field of the bundle that a carrier can't change without
 ```
 stamped = SHA-256( "sneakernet postage v1" || 0x00
                  || len(service) as 8 bytes, big-endian || service      the mailbox's 26 letters, or "~drop"
-                 || creation time in ms, 8 bytes, big-endian            0 for a bundle with no date
+                 || creation time, 8 bytes, big-endian                 ms of DTN time (since 2000); 0 with no date
                  || sequence number, 8 bytes, big-endian
                  || lifetime in ms, 8 bytes, big-endian
                  || 0x01 || the 16-byte tag, or 0x00 when there is none
@@ -176,16 +176,24 @@ stamp is made over it.
 
 *Why every field and not the payload and the day alone, as the design had it* (found in writing SN-10): over those two, one paid bundle
 sent again with new sequence numbers would be many paid bundles, each with a file name of its own on a drop. The hop count and the age are
-left out because they change as the bundle travels.
+left out because a carrier that keeps the bundle whole never changes them; canonical writing (§2.4) fixes both at what `new` writes, so
+every byte of a bundle is either under the stamp or fixed by the format.
+
+*A vector*, computed apart from the code: the bundle of §2.6 with the tag of `r` = 32 zero bytes. The tag is
+`815cdd6af1b88ae021f3156e94eb830e`, `stamped` is `c5acc8f67e33cd7770c27fb9abb2a5eca8b70cebbf4d2581767cb9a4021c8703`, and the first nonce
+from 0 worth at least 8 bits is 10, worth exactly 8. The test `the_spec_vector` (in `crates/bundle/src/blocks.rs`) checks all three.
 
 **The delivery tag** (type 193) lets every holder let a delivered bundle go. Its data is 16 bytes: the first 16 of
 `SHA-256("sneakernet delivery tag v1" || 0x00 || r)`, where `r` is 32 random bytes the sender puts inside the envelope (`tag`, §4.2).
 When the recipient opens it, their device later releases `r` (as an empty file named by its 64 lowercase hex digits in a drop's `tags/`,
-SN-11), and anyone who sees `r` hashes it and drops the bundle whose tag it is. A tag goes only on a private envelope to one other person:
+SN-11), and anyone who sees `r` hashes it and drops the bundle whose tag it is. A reader releases `r` only if the bundle's tag is the
+tag of `r`, and a sender makes a new `r` for each letter. A tag goes only on a private envelope to one other person:
 a circle or the public would release it at the first reader (§4.6).
 
 What a tag costs: a watcher at the drop where `r` appears learns that the bundle's recipient passed by. The device releases it at a later
 stop among its next few, never at the drop it opened it at, and a person who says their drops are watched turns tags off (design §4.2).
+The sender knows `r` too, so a sender who watches drops can learn where the recipient goes: that can't be helped, and is the reason tags
+can be turned off.
 
 A tagged or stamped bundle is read by a reader of SN-1a as `OtherBlock`: these blocks are new in SN-10.
 
@@ -293,7 +301,7 @@ lengths), and nothing after it:
 | `reply` | text, optional | A mailbox to reply to: 1 to 64 printable ASCII characters |
 | `re` | bytes (16), optional | The `id` this answers |
 | `tag` | bytes (32), optional | The delivery tag's secret `r` (§2.7): only in a private envelope to one other person, and never beside `key` |
-| `key` | bytes, optional | The signer's public key, a binary transferable public key (RFC 9580 §10.1), 1 to 65,536 bytes: in every public and circle envelope, never with `tag` (§4.6) |
+| `key` | bytes, optional | The signer's public key, a binary transferable public key (RFC 9580 §10.1), 1 to 8,192 bytes and at most 4 subkeys: in every public and circle envelope, never with `tag` (§4.6) |
 | `body` | bytes | What it carries |
 | `pad` | bytes, optional | Zeros; written by `seal`, may be absent from what other programs write |
 
@@ -352,6 +360,9 @@ Who may read is decided by the envelope alone (n3xu5-rs `docs/design/SNEAKERNET-
 |---|---|---|---|---|
 | **Public** | Not encrypted: One-Pass Signature, Literal Data, Signature, padded to a step (4.3) like the rest | The signer's fingerprint alone | Required | Anyone, with no key |
 | **Circle** | As 4.1: nine packets, one to the circle's key, one to the sender's, seven to throwaway keys | The circle key's fingerprint and the sender's | Required | Whoever holds the circle's key |
+
+A circle's key is never its sender's own (`SendFault::OwnCircle`): that letter's inner part would be a public one's, and any member could
+publish it as public. A reader refuses one opened by a circle key that is also its signer's.
 | **Private** | As 4.1 | Each recipient's and the sender's | Never | The recipients, and the sender's own copy |
 
 **A circle's key** is one Curve25519 key that every member can open with, in one of two ways:
@@ -366,13 +377,22 @@ Who may read is decided by the envelope alone (n3xu5-rs `docs/design/SNEAKERNET-
 *Why a key and not OpenPGP's passphrase packet, as the design had it* (found in writing SN-10): a symmetric-key session packet (RFC 9580
 §5.3) looks nothing like the nine public-key ones, so a carrier would see which envelopes are for a circle by link. Made into a key, the
 handed secret's packet is the same kind and length as every other, and a carrier still can't tell a letter from a newsletter. The cost is
-that GnuPG can't open a circle letter from the secret alone; it opens one given the circle's key.
+that GnuPG can't open a circle letter from the secret alone, and nothing here exports a handed key for it (it has no User ID or
+self-signature). A circle of a key handed on opens in GnuPG like any letter, given that key. A handed secret is 32 random bytes, never
+made from a passphrase: nothing stretches it, so a letter sealed to its key would let anyone holding one test guesses offline.
+
+*A vector*: the secret of 32 bytes of `0x42` makes the key whose fingerprint is `1F02148E885FA55E04D5316C68762CAB4273E829`, KDF SHA-256
+and AES-128 (rPGP's defaults for the curve, as GnuPG's); its public point is checked against X25519 itself in the test
+`a_handed_secret_makes_a_known_key`.
 
 **Signers not met.** A private envelope must be signed by a contact (4.4). A public or circle one may be signed by someone the reader
-hasn't met: it carries the signer's key, and the signature is judged against that key by every rule a contact's key is judged by. The
+hasn't met: it carries the signer's key, and the signature is judged against that key by every rule a contact's key is judged by. It is
+used when no contact's key made the signature, or one did that may not sign (otherwise a contact who claimed a stranger's signing key
+as a subkey of theirs could hide that stranger's letters). The
 reader is told whether the signer was met (`Opened::met`) and must show "not met" with the fingerprint, never a name from a key it was
 handed. If the carried key's fingerprint is a contact's but the contact's own copy didn't make the signature, it is refused
-(`SignerUnusable`): the reader's copy may know of a revocation the carried one leaves out.
+(`SignerUnusable`): the reader's copy may know of a revocation the carried one leaves out. The carried key is the whole public key,
+User IDs and all: a public letter shows the name and address on its signer's key, and the program that sends one says so.
 
 **Opening**, beside 4.4:
 
@@ -381,7 +401,7 @@ handed. If the carried key's fingerprint is a contact's but the contact's own co
 | Not encrypted: it is public, and no key is tried. Encrypted: the reader's own keys are tried first, then their circles' | `NotForYou` |
 | A public or circle one carries `key`; any `key` carried is the signer's | `BadInner` |
 | `tag` only in one opened with the reader's own key, and never beside `key` | `BadInner` |
-| A public one's `to` is the signer's fingerprint alone; a circle one's names the circle's key and the signer | `NotAddressedToYou` |
+| A public one's `to` is the signer's fingerprint alone; a circle one's names the circle's key and the signer, and the circle's key isn't the signer's | `NotAddressedToYou` |
 
 So a letter can't move between tiers: a circle letter sealed again to a person doesn't name them; published, it names more than its
 signer; a private letter published names its recipient; a public one sealed to a circle doesn't name the circle. What opened it is

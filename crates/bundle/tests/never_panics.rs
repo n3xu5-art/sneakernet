@@ -5,11 +5,19 @@
 use std::time::Duration;
 
 use proptest::prelude::*;
-use sneakernet_bundle::{Bundle, FOLDER_CAP, Mailbox, RADIO_CAP};
+use sneakernet_bundle::{Bundle, DeliveryTag, FOLDER_CAP, Mailbox, RADIO_CAP};
 
-fn valid(mailbox: [u8; 16], blind: bool, payload: Vec<u8>, days: u64, dated: bool) -> Vec<u8> {
+/// A valid bundle; `extras` adds the drop blocks (SN-10): 1 a delivery tag, 2 a stamp, 3 both.
+fn valid(mailbox: [u8; 16], blind: bool, payload: Vec<u8>, days: u64, dated: bool, extras: u8) -> Vec<u8> {
     let to = if blind { Mailbox::BLIND } else { Mailbox::from_bytes(mailbox) };
-    Bundle::new(&to, payload, Duration::from_secs(days * 86_400), dated).unwrap().encode()
+    let mut bundle = Bundle::new(&to, payload, Duration::from_secs(days * 86_400), dated).unwrap();
+    if extras & 1 != 0 {
+        bundle = bundle.with_tag(Some(DeliveryTag::of(&mailbox.repeat(2).try_into().unwrap()))).unwrap();
+    }
+    if extras & 2 != 0 {
+        bundle.stamp(4).unwrap();
+    }
+    bundle.encode()
 }
 
 proptest! {
@@ -35,9 +43,10 @@ proptest! {
         payload in proptest::collection::vec(any::<u8>(), 0..300),
         days in 0_u64..=365,
         dated in any::<bool>(),
+        extras in 0_u8..4,
         edits in proptest::collection::vec((any::<prop::sample::Index>(), any::<u8>(), 0_u8..3), 1..6),
     ) {
-        let mut bytes = valid(mailbox, blind, payload, days, dated);
+        let mut bytes = valid(mailbox, blind, payload, days, dated, extras);
         for (at, value, kind) in edits {
             if bytes.is_empty() {
                 break;
@@ -61,7 +70,7 @@ proptest! {
         dated in any::<bool>(),
         cut in any::<prop::sample::Index>(),
     ) {
-        let bytes = valid([3; 16], false, payload, 30, dated);
+        let bytes = valid([3; 16], false, payload, 30, dated, 3);
         let short = &bytes[..cut.index(bytes.len())];
         prop_assert!(Bundle::decode(short, FOLDER_CAP).is_err());
     }
@@ -73,8 +82,9 @@ proptest! {
         payload in proptest::collection::vec(any::<u8>(), 0..2000),
         days in 0_u64..=365,
         dated in any::<bool>(),
+        extras in 0_u8..4,
     ) {
-        let bytes = valid(mailbox, blind, payload.clone(), days, dated);
+        let bytes = valid(mailbox, blind, payload.clone(), days, dated, extras);
         let bundle = Bundle::decode(&bytes, FOLDER_CAP).unwrap();
         prop_assert_eq!(bundle.payload(), payload.as_slice());
         prop_assert_eq!(bundle.encode(), bytes);

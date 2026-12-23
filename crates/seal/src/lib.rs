@@ -297,7 +297,7 @@ impl Recipient {
 const SECRET_KEY: u8 = 5;
 const PUBLIC_KEY: u8 = 6;
 const SECRET_SUBKEY: u8 = 7;
-const PUBLIC_SUBKEY: u8 = 14;
+pub(crate) const PUBLIC_SUBKEY: u8 = 14;
 
 /// The armoured public key blocks of a file, as bytes. Anything else in it but blank lines is refused: a heading that was damaged on the way
 /// would otherwise be a spare key that isn't there.
@@ -424,7 +424,7 @@ fn session_keys(text: &str) -> Option<Vec<Vec<u8>>> {
 
 /// The tag of every packet of `bytes`, from the headers alone (RFC 9580 §4.2). `None` unless they end exactly where `bytes` does; a length that is
 /// partial or not given belongs to a message, never to a key.
-fn packet_tags(mut bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn packet_tags(mut bytes: &[u8]) -> Option<Vec<u8>> {
     /// Takes `n` bytes from the front, as a number.
     fn number(bytes: &mut &[u8], n: usize) -> Option<usize> {
         let (head, rest) = bytes.split_at_checked(n)?;

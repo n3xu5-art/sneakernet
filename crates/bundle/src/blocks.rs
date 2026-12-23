@@ -117,6 +117,21 @@ mod tests {
         }
     }
 
+    /// The vector of `SPEC.md` §2.7, for anyone writing a stamp checker (a handheld): the bundle of §2.6 with the tag of 32 zero bytes.
+    /// The values were computed apart from this code, from the SPEC's layout, with Python's hashlib.
+    #[test]
+    fn the_spec_vector() {
+        let tag = DeliveryTag::of(&[0; 32]);
+        let stamped = stamped("aaaqeayeaudaocajbifqydiob4", 9846 * 86_400_000, 0x0123_4567_89ab_cdef, 2_592_000_000, Some(&tag), b"hello");
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(hex(tag.as_bytes()), "815cdd6af1b88ae021f3156e94eb830e");
+        assert_eq!(hex(&stamped), "c5acc8f67e33cd7770c27fb9abb2a5eca8b70cebbf4d2581767cb9a4021c8703");
+        let first = find(&stamped, 8, 0);
+        assert_eq!(first, Some(10));
+        let first = first.unwrap_or_default();
+        assert_eq!((first, worth(&stamped, first)), (10, 8));
+    }
+
     #[test]
     fn a_tag_is_released_only_by_its_own_secret() {
         let r = [9_u8; 32];
