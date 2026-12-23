@@ -44,6 +44,11 @@ All blocks other than the primary have block flags 0 and no CRC. The destination
 
 - **Mailbox.** `dtn://sn/` and 26 lowercase base32 letters (RFC 4648 alphabet `a-z2-7`, no padding) for 16 random bytes. The last
   letter's two unused bits must be zero, so every mailbox has one spelling. The group endpoint of blind bundles is `dtn://sn/~drop`.
+- **Mailbox key.** `sn` makes each mailbox from a key it keeps: 32 random bytes, and the mailbox's 16 bytes are the first 16 of
+  `SHA-256("sneakernet mailbox key v1" || 0x00 || key)`. Written `snkey:` and 52 base32 letters, the last letter's four unused bits zero. Every
+  bundle shows its mailbox, so a mailbox alone proves nothing; a node (n3xu5, SNEAKERNET §5.4) registers a mailbox to a member only from its key.
+  The key opens and signs nothing. Example: the key of bytes 0 to 31 is `snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypq`, and its
+  mailbox is `dtn://sn/lwyxzwwkg2h7axudj7oqpwc3v4`. A mailbox made before keys (a random token) still works; it just can't be registered.
 - **Creation time.** Either **a day boundary**: midnight UTC, in milliseconds of DTN time (since 2000-01-01T00:00:00Z), so a multiple of
   86,400,000 and not 0; or **0, with a Bundle Age block**, for a bundle made with "no date". The sequence number is 64 random bits, so two
   bundles of the same day look nothing alike.
@@ -341,6 +346,7 @@ mode 0700 and each file 0600, each written to a temporary file in the same folde
 | `me.pub` | Its public part |
 | `me.name` | The name given to `sn id new`, which a card says |
 | `mailboxes` | One line for each mailbox given out: `<mailbox> <contact name>` |
+| `mailbox-keys` | One line for each mailbox given out with a key (§2.1): the key alone, with no contact name, so the file can be handed to a node as it is |
 | `contacts/<name>.sncard` | Each contact's card, as received. A contact name is 1 to 32 characters: lowercase letters, digits and `-` |
 | `seen` | The `id` of every envelope taken, one per line, in hexadecimal |
 | `said-signature` | Present once the first `send` has said what a signature proves |
@@ -355,7 +361,7 @@ refusal, and 2 on a mistake in the arguments. A key is never shown without "Not 
 
 - **`sn id new <name>`** makes the key. It refuses if `me.key` exists, asks for the passphrase twice (at least `MIN_PASSPHRASE` characters), and
   shows the fingerprint in groups of four.
-- **`sn card <contact> [-o <file>]`** makes a fresh mailbox for that contact, records it in `mailboxes`, and writes the card (by default
+- **`sn card <contact> [-o <file>]`** makes a fresh mailbox for that contact from a fresh key (§2.1), records the key in `mailbox-keys` and the mailbox in `mailboxes`, and writes the card (by default
   `<name>-for-<contact>.sncard` in the current folder, the name with anything but letters, digits, `-` and `_` made a `-`). It never overwrites a
   file. A second card for the same contact makes a new mailbox; the old one still works until `sn contact add` is run, which uses the newest.
 - **`sn contact add <contact> <card> [--yes]`** reads the card; refuses if no card was made for that contact; shows the name they gave themselves,

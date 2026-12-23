@@ -14,5 +14,5 @@ mod mailbox;
 mod refused;
 
 pub use bundle::{Bundle, DEFAULT_LIFETIME, FOLDER_CAP, HOP_LIMIT, MAX_LIFETIME, RADIO_CAP};
-pub use mailbox::Mailbox;
+pub use mailbox::{Mailbox, MailboxKey};
 pub use refused::Refused;

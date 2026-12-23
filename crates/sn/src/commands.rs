@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use ciborium::Value;
-use sneakernet_bundle::{Bundle, DEFAULT_LIFETIME, FOLDER_CAP, Mailbox};
+use sneakernet_bundle::{Bundle, DEFAULT_LIFETIME, FOLDER_CAP, Mailbox, MailboxKey};
 use sneakernet_folder as folder;
 use sneakernet_seal::envelope::{self, Header, Key, MAX_ENVELOPE, Refused};
 use sneakernet_seal::{Recipients, secret};
@@ -132,7 +132,10 @@ fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>, qr: Op
         return refuse(format!("There is already a file at {}. Choose another place with -o <file>, so nothing is overwritten.", path.display()));
     }
     let earlier = ctx.store.mailbox_for(contact)?.is_some();
-    let mailbox = Mailbox::random().map_err(|_| Refusal("The system gave no random numbers, so no mailbox could be made.".to_owned()))?;
+    // The mailbox is made from a key kept here, so that this person, and nobody who has only seen the mailbox, can show a node it is theirs
+    // (SPEC §2.1).
+    let key = MailboxKey::random().map_err(|_| Refusal("The system gave no random numbers, so no mailbox could be made.".to_owned()))?;
+    let mailbox = key.mailbox();
     let card = Card { name: me.name.clone(), mailbox, key: me.public.clone() };
     let written = OpenOptions::new()
         .write(true)
@@ -143,6 +146,7 @@ fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>, qr: Op
     written.map_err(|_| {
         Refusal(format!("Couldn't write the card to {}. Check that the folder is there and that you may write to it.", path.display()))
     })?;
+    ctx.store.append_line("mailbox-keys", &key.to_string())?;
     ctx.store.append_line("mailboxes", &format!("{mailbox} {contact}"))?;
     ctx.say(&format!("Made your card for {contact}: {}", path.display()));
     ctx.say("Give it to them in person, or by any way you trust to bring it unchanged. It holds your name, your public key and a mailbox only they are told.");

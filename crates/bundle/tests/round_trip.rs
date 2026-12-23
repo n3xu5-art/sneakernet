@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use sneakernet_bundle::{Bundle, DEFAULT_LIFETIME, FOLDER_CAP, MAX_LIFETIME, Mailbox, RADIO_CAP, Refused};
+use sneakernet_bundle::{Bundle, DEFAULT_LIFETIME, FOLDER_CAP, MAX_LIFETIME, Mailbox, MailboxKey, RADIO_CAP, Refused};
 
 #[test]
 fn a_dated_bundle_round_trips() {
@@ -109,4 +109,34 @@ fn badly_written_mailboxes_are_refused() {
     ] {
         assert_eq!(text.parse::<Mailbox>().unwrap_err(), Refused::BadDestination, "{text:?}");
     }
+}
+
+#[test]
+fn a_mailbox_key_makes_its_mailbox_as_spec_2_1_says() {
+    // SPEC §2.1's example, worked independently (Python's hashlib and base64).
+    let key = MailboxKey::from_bytes(std::array::from_fn(|i| u8::try_from(i).unwrap()));
+    assert_eq!(key.to_string(), "snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypq");
+    assert_eq!(key.mailbox().to_string(), "dtn://sn/lwyxzwwkg2h7axudj7oqpwc3v4");
+    assert_eq!(key.to_string().parse::<MailboxKey>().unwrap(), key);
+    assert_eq!(format!("{key:?}"), "MailboxKey(..)", "never printed by Debug");
+    let fresh = MailboxKey::random().unwrap();
+    assert_ne!(fresh, MailboxKey::random().unwrap());
+    assert!(!fresh.mailbox().is_blind());
+}
+
+#[test]
+fn a_mailbox_key_has_one_spelling() {
+    let good = "snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypq";
+    for bad in [
+        "aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypq",        // no prefix
+        "snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dyp",   // a letter short
+        "snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypqa", // a letter long
+        "snkey:AAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPQ",  // capitals
+        "snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypr",  // a padding bit set
+        "snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dyp1",  // not in the alphabet
+        "dtn://sn/lwyxzwwkg2h7axudj7oqpwc3v4",                         // a mailbox is not its key
+    ] {
+        assert!(bad.parse::<MailboxKey>().is_err(), "{bad}");
+    }
+    assert!(good.parse::<MailboxKey>().is_ok());
 }

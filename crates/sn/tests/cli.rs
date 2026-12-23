@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ciborium::Value;
-use sneakernet_bundle::{Bundle, DEFAULT_LIFETIME, Mailbox};
+use sneakernet_bundle::{Bundle, DEFAULT_LIFETIME, Mailbox, MailboxKey};
 use sneakernet_cli::card::{Card, CardFault, MAX_CARD};
 use sneakernet_seal::Recipients;
 use sneakernet_seal::envelope::{self, Header, Key};
@@ -494,6 +494,9 @@ fn a_second_card_for_the_same_contact_makes_a_new_mailbox() {
     assert_ne!(first_card.mailbox, second_card.mailbox);
     let lines = fs::read_to_string(alice.home.join("mailboxes")).unwrap();
     assert_eq!(lines.lines().count(), 2);
+    // Each card's mailbox is made from a key kept beside it, with no contact name, so a node can be shown it is hers (SPEC §2.1).
+    let keys: Vec<MailboxKey> = fs::read_to_string(alice.home.join("mailbox-keys")).unwrap().lines().map(|l| l.parse().unwrap()).collect();
+    assert_eq!(keys.iter().map(MailboxKey::mailbox).collect::<Vec<_>>(), vec![first_card.mailbox, second_card.mailbox]);
 }
 
 /// Seals a body of files to Bob as Alice, with hostile names, and puts it on a stick.
@@ -559,6 +562,7 @@ fn what_is_kept_is_private_and_a_key_is_made_once() {
         assert_eq!(mode(&p.home.join("me.key")), 0o600);
         assert_eq!(mode(&p.home.join("contacts")), 0o700);
         assert_eq!(mode(&p.home.join("mailboxes")), 0o600);
+        assert_eq!(mode(&p.home.join("mailbox-keys")), 0o600);
         let other = if p.name == "alice" { "bob" } else { "alice" };
         assert_eq!(mode(&p.home.join(format!("contacts/{other}.sncard"))), 0o600);
     }

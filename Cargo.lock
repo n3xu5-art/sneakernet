@@ -2089,6 +2089,7 @@ dependencies = [
  "bp7",
  "getrandom 0.4.4",
  "proptest",
+ "sha2 0.11.3",
  "thiserror",
 ]
 
