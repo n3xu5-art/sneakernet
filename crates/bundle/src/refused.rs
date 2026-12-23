@@ -71,7 +71,19 @@ pub enum Refused {
     /// More than one payload block.
     #[error("The bundle has more than one payload.")]
     ManyPayloads,
-    /// A block other than payload, hop count or age.
+    /// A postage block that isn't 8 bytes, or whose stamp pays nothing.
+    #[error("The bundle's postage is not a stamp.")]
+    BadPostage,
+    /// More than one postage block.
+    #[error("The bundle has more than one postage stamp.")]
+    ManyPostages,
+    /// A delivery tag that isn't 16 bytes.
+    #[error("The bundle's delivery tag is not 16 bytes.")]
+    BadTag,
+    /// More than one delivery tag.
+    #[error("The bundle has more than one delivery tag.")]
+    ManyTags,
+    /// A block other than payload, hop count, age, postage or delivery tag.
     #[error("The bundle has a block that is not part of the format.")]
     OtherBlock,
     /// The payload isn't the last block.
@@ -83,6 +95,9 @@ pub enum Refused {
     /// Valid, but not written the one way this format writes it.
     #[error("The bundle is not written the one way this format allows.")]
     NotCanonical,
+    /// [`Bundle::stamp`](crate::Bundle::stamp) was asked for no postage or more than [`MAX_STAMP`](crate::MAX_STAMP) bits, or found no stamp.
+    #[error("No stamp of that worth was made.")]
+    NotStamped,
     /// The system gave no random numbers.
     #[error("The system could not give random numbers.")]
     NoRandomness,

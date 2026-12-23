@@ -7,6 +7,7 @@ use bp7::eid::{DtnAddress, EndpointID};
 use bp7::flags::{BlockControlFlags, BundleControlFlags};
 use bp7::primary::PrimaryBlock;
 
+use crate::blocks::{self, DeliveryTag, MAX_STAMP, POSTAGE_BLOCK, TAG_BLOCK};
 use crate::mailbox::Mailbox;
 use crate::refused::Refused;
 
@@ -27,6 +28,9 @@ const DTN_EPOCH_UNIX_MS: u64 = 946_684_800_000;
 /// Block numbers: the payload is always 1 (RFC 9171 §4.3.1); ours put the hop count at 2 and the age at 3.
 const HOP_COUNT_NUMBER: u64 = 2;
 const AGE_NUMBER: u64 = 3;
+/// The drop blocks' numbers (SN-10): postage at 4, the delivery tag at 5.
+const POSTAGE_NUMBER: u64 = 4;
+const TAG_NUMBER: u64 = 5;
 /// The one bundle flag: must not be fragmented.
 const ONLY_FLAG: u64 = BundleControlFlags::BUNDLE_MUST_NOT_FRAGMENTED.bits();
 
@@ -39,6 +43,10 @@ pub struct Bundle {
     /// Midnight UTC of the day it was made, in milliseconds of DTN time; `None` when the bundle carries no date.
     day_ms: Option<u64>,
     sequence: u64,
+    /// The delivery tag, if the sender gave one (`SPEC.md` §2.7).
+    tag: Option<DeliveryTag>,
+    /// The postage nonce and what it is worth, in bits, if the bundle is stamped (`SPEC.md` §2.7).
+    postage: Option<(u64, u8)>,
 }
 
 impl Bundle {
@@ -57,12 +65,48 @@ impl Bundle {
         getrandom::fill(&mut sequence).map_err(|_| Refused::NoRandomness)?;
         // A clock before 2000 is no clock: such a bundle is left undated.
         let day_ms = dated.then(today).flatten();
-        let bundle = Bundle { destination: *dest, payload, lifetime, day_ms, sequence: u64::from_be_bytes(sequence) };
+        let bundle = Bundle { destination: *dest, payload, lifetime, day_ms, sequence: u64::from_be_bytes(sequence), tag: None, postage: None };
         // The cap is on the whole bundle, as `decode` checks it, not only on the payload.
         if bundle.encode().len() > FOLDER_CAP {
             return Err(Refused::TooBig);
         }
         Ok(bundle)
+    }
+
+    /// The bundle with delivery tag `tag` (`SPEC.md` §2.7), or with none. A stamp is made over the tag, so any stamp it had is gone: stamp
+    /// after tagging. Refused only if the bundle would no longer fit a folder.
+    pub fn with_tag(mut self, tag: Option<DeliveryTag>) -> Result<Bundle, Refused> {
+        self.tag = tag;
+        self.postage = None;
+        if self.encode().len() > FOLDER_CAP {
+            return Err(Refused::TooBig);
+        }
+        Ok(self)
+    }
+
+    /// Stamps the bundle with postage worth at least `bits` (1 to [`MAX_STAMP`]): about `2^bits` hashes, each of 40 bytes. Any stamp it had is
+    /// replaced. Refused as `NotStamped` for `bits` out of that range (or if no nonce is found, which means the hash is broken), and as
+    /// `TooBig` if the bundle would no longer fit a folder.
+    pub fn stamp(&mut self, bits: u8) -> Result<(), Refused> {
+        if bits == 0 || bits > MAX_STAMP {
+            return Err(Refused::NotStamped);
+        }
+        let mut from = [0_u8; 8];
+        getrandom::fill(&mut from).map_err(|_| Refused::NoRandomness)?;
+        let stamped = self.stamped();
+        let nonce = blocks::find(&stamped, bits, u64::from_be_bytes(from)).ok_or(Refused::NotStamped)?;
+        let before = self.postage.replace((nonce, blocks::worth(&stamped, nonce)));
+        if self.encode().len() > FOLDER_CAP {
+            self.postage = before;
+            return Err(Refused::TooBig);
+        }
+        Ok(())
+    }
+
+    /// What a stamp on this bundle is made over.
+    fn stamped(&self) -> [u8; 32] {
+        let lifetime_ms = u64::try_from(self.lifetime.as_millis()).unwrap_or(u64::MAX);
+        blocks::stamped(&self.destination.service(), self.day_ms.unwrap_or(0), self.sequence, lifetime_ms, self.tag.as_ref(), &self.payload)
     }
 
     /// The bundle as bytes: BPv7's indefinite-length array of a primary block with CRC-32C and the blocks of `SPEC.md` §2.
@@ -74,11 +118,17 @@ impl Bundle {
         primary.lifetime = self.lifetime;
         primary.set_crc_type(CRC_32);
 
-        let mut blocks = Vec::with_capacity(3);
+        let mut blocks = Vec::with_capacity(5);
         if self.day_ms.is_none() {
             blocks.push(bp7::canonical::new_bundle_age_block(AGE_NUMBER, BlockControlFlags::empty(), 0));
         }
         blocks.push(bp7::canonical::new_hop_count_block(HOP_COUNT_NUMBER, BlockControlFlags::empty(), HOP_LIMIT));
+        if let Some((nonce, _)) = self.postage {
+            blocks.push(unknown_block(POSTAGE_BLOCK, POSTAGE_NUMBER, nonce.to_be_bytes().to_vec()));
+        }
+        if let Some(tag) = &self.tag {
+            blocks.push(unknown_block(TAG_BLOCK, TAG_NUMBER, tag.as_bytes().to_vec()));
+        }
         blocks.push(bp7::canonical::new_payload_block(BlockControlFlags::empty(), self.payload.clone()));
         bp7::Bundle::new(primary, blocks).to_cbor()
     }
@@ -128,11 +178,14 @@ impl Bundle {
         }
 
         let (mut ages, mut hops, mut payloads) = (0_usize, 0_usize, 0_usize);
+        let (mut nonces, mut tags) = (Vec::new(), Vec::new());
         for block in &parsed.canonicals {
             match block.block_type {
                 BUNDLE_AGE_BLOCK => ages += 1,
                 HOP_COUNT_BLOCK => hops += 1,
                 PAYLOAD_BLOCK => payloads += 1,
+                POSTAGE_BLOCK => nonces.push(unknown_data(block).and_then(|d| <[u8; 8]>::try_from(d).ok()).map(u64::from_be_bytes)),
+                TAG_BLOCK => tags.push(unknown_data(block).and_then(|d| <[u8; 16]>::try_from(d).ok()).map(DeliveryTag::from_bytes)),
                 _ => return Err(Refused::OtherBlock),
             }
         }
@@ -159,6 +212,18 @@ impl Bundle {
                 _ => return Err(Refused::HopLimit),
             }
         }
+        let tag = match tags.as_slice() {
+            [] => None,
+            [Some(tag)] => Some(*tag),
+            [None] => return Err(Refused::BadTag),
+            _ => return Err(Refused::ManyTags),
+        };
+        let nonce = match nonces.as_slice() {
+            [] => None,
+            [Some(nonce)] => Some(*nonce),
+            [None] => return Err(Refused::BadPostage),
+            _ => return Err(Refused::ManyPostages),
+        };
         if parsed.canonicals.last().map(|b| b.block_type) != Some(PAYLOAD_BLOCK) {
             return Err(Refused::PayloadNotLast);
         }
@@ -168,7 +233,23 @@ impl Bundle {
 
         let day_ms = (stamp != 0).then_some(stamp);
         let payload = parsed.payload().cloned().ok_or(Refused::NoPayload)?;
-        let bundle = Bundle { destination, payload, lifetime: parsed.primary.lifetime, day_ms, sequence: parsed.primary.creation_timestamp.seqno() };
+        let mut bundle = Bundle {
+            destination,
+            payload,
+            lifetime: parsed.primary.lifetime,
+            day_ms,
+            sequence: parsed.primary.creation_timestamp.seqno(),
+            tag,
+            postage: None,
+        };
+        if let Some(nonce) = nonce {
+            // A stamp that pays nothing would be a second way to have none.
+            let worth = blocks::worth(&bundle.stamped(), nonce);
+            if worth == 0 {
+                return Err(Refused::BadPostage);
+            }
+            bundle.postage = Some((nonce, worth));
+        }
         // One way to write each bundle: what would be written again must be what was read.
         if bundle.encode() != bytes {
             return Err(Refused::NotCanonical);
@@ -194,6 +275,29 @@ impl Bundle {
     /// The day it was made, as whole days since 2000-01-01 UTC; `None` for a bundle with no date.
     pub fn created_day(&self) -> Option<u64> {
         self.day_ms.map(|ms| ms / DAY_MS)
+    }
+
+    /// The postage paid, in bits: 0 for a bundle with no stamp. A drop that is full keeps the bundles with the most postage per byte.
+    pub fn postage(&self) -> u8 {
+        self.postage.map_or(0, |(_, worth)| worth)
+    }
+
+    /// The delivery tag, if it has one.
+    pub fn tag(&self) -> Option<&DeliveryTag> {
+        self.tag.as_ref()
+    }
+}
+
+/// A block of a type bp7 doesn't know, with flags 0 and no CRC, as every block here has.
+fn unknown_block(block_type: u64, number: u64, data: Vec<u8>) -> bp7::canonical::CanonicalBlock {
+    bp7::canonical::new_canonical_block(block_type, number, 0, bp7::canonical::CanonicalData::Unknown(data))
+}
+
+/// The bytes of a block of a type bp7 doesn't know; `None` if bp7 read it as something else.
+fn unknown_data(block: &bp7::canonical::CanonicalBlock) -> Option<Vec<u8>> {
+    match block.data() {
+        bp7::canonical::CanonicalData::Unknown(data) => Some(data.clone()),
+        _ => None,
     }
 }
 

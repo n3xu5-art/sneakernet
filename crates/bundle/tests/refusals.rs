@@ -244,7 +244,7 @@ fn other_block() {
     // A block of a type nobody knows is another block too.
     let bytes = broken(dated(), |b| {
         let mut block = new_payload_block(BlockControlFlags::empty(), b"x".to_vec());
-        block.block_type = 192;
+        block.block_type = 200; // 192 and 193 are the drop blocks (SN-10)
         block.block_number = 7;
         b.canonicals.insert(0, block);
     });
