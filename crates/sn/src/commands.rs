@@ -137,6 +137,10 @@ fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>, qr: Op
     let key = MailboxKey::random().map_err(|_| Refusal("The system gave no random numbers, so no mailbox could be made.".to_owned()))?;
     let mailbox = key.mailbox();
     let card = Card { name: me.name.clone(), mailbox, key: me.public.clone() };
+    // The key and the mailbox are kept before the card goes out, so no card ever names a mailbox whose key is lost. A card that then fails
+    // to be written leaves a mailbox nobody was given, which costs nothing.
+    ctx.store.append_line("mailbox-keys", &key.to_string())?;
+    ctx.store.append_line("mailboxes", &format!("{mailbox} {contact}"))?;
     let written = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -146,8 +150,6 @@ fn make_card(ctx: &mut Context<'_>, contact: &str, output: Option<&Path>, qr: Op
     written.map_err(|_| {
         Refusal(format!("Couldn't write the card to {}. Check that the folder is there and that you may write to it.", path.display()))
     })?;
-    ctx.store.append_line("mailbox-keys", &key.to_string())?;
-    ctx.store.append_line("mailboxes", &format!("{mailbox} {contact}"))?;
     ctx.say(&format!("Made your card for {contact}: {}", path.display()));
     ctx.say("Give it to them in person, or by any way you trust to bring it unchanged. It holds your name, your public key and a mailbox only they are told.");
     if earlier {
