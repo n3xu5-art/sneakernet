@@ -92,6 +92,7 @@ All blocks other than the primary have block flags 0 and no CRC. The destination
 | More than one delivery tag block | `ManyTags` |
 | A block of any other type | `OtherBlock` |
 | The last block isn't the payload | `PayloadNotLast` |
+| It came over a network with no date and an age over its lifetime (§2.8 only) | `Expired` |
 | RFC 9171 finds it invalid in some other way (block numbers repeat, a block's CRC is wrong) | `Malformed` |
 | Valid, but not exactly what this format writes (§2.4) | `NotCanonical` |
 
@@ -113,15 +114,15 @@ and size rules too (`LifetimeTooLong`, `TooBig`), so what `new` returns always d
 ### 2.4 One way to write it
 
 After a bundle passes every rule above, `decode` writes it again and compares with what it read. If they differ it is refused as
-`NotCanonical`. It also refuses a hop count or an age above 0, which a Bundle Protocol node on the way would write (RFC 9171 §4.4.3, §5.4): bundles can't
-cross one yet. This keeps out, for instance, a definite-length outer array, a CRC on a block that has none here, non-shortest
+`NotCanonical`. It also refuses a hop count or an age above 0, which only a Bundle Protocol node on the way would write (RFC 9171 §4.4.3, §5.4): what such a
+node hands over is read by `from_network` (§2.8), never by `decode`. This keeps out, for instance, a definite-length outer array, a CRC on a block that has none here, non-shortest
 integers and block flags that RFC 9171 allows but this format never writes.
 
 ### 2.5 What a carrier sees
 
 The bytes of the bundle: its size, the day (or nothing), the lifetime, the mailbox (or that it is blind), 64 random bits of sequence
 number, how much postage it paid, and its delivery tag if it has one. Not who sent it, who it is for, what it is, how many recipients there
-are, or the time of day. A public envelope (§4.6) is readable by anyone who looks: public means public.
+are, or the time of day. A node of a network sees more (§2.8). A public envelope (§4.6) is readable by anyone who looks: public means public.
 
 ### 2.6 Example
 
@@ -201,6 +202,32 @@ The sender knows `r` too, so a sender who watches drops can learn where the reci
 can be turned off.
 
 A tagged or stamped bundle is read by a reader of SN-1a as `OtherBlock`: these blocks are new in SN-10.
+
+### 2.8 Across a Bundle Protocol network
+
+A bundle as written here is a valid RFC 9171 bundle, and any node may pass it on. On the way each node may count its hop, raise the age and put on
+blocks of its own (RFC 9171 §4.4, §5.4). `Bundle::from_network(bytes, cap)` undoes that and gives back the bundle its sender wrote, to the byte, so
+that it has the same name in a folder. The rules are section 1.8 of the format's own text; the code does them so:
+
+1. The size is compared with `cap` before anything is read.
+2. The first block must be there byte for byte as this format writes it, since no node may change it (RFC 9171 §4.3.1): `PrimaryCrcWrong`,
+   `NotCanonical`. A wrong checksum on any other block is `Malformed`, on one that will be dropped too.
+3. Every block that isn't ours is dropped unread. Ours are the payload, the hop count, postage, the tag, and the age if the bundle has no date. Two kinds
+   are refused and not dropped (`OtherBlock`): one whose flags say to delete the bundle if the block can't be processed, and a Block Confidentiality
+   Block (type 12), which says that something in the bundle is still encrypted for the network.
+4. An undated bundle whose age is over its lifetime is `Expired`. This is the only place that can be judged, because the age isn't kept.
+5. The hop count (if it is within its limit) and the age go back to 0, our blocks get back their own numbers, flags and order and lose their checksums, and the
+   result goes through `decode`, which has the last word on everything.
+
+**Why a function of its own and not a more forgiving `decode`.** Between a stick, a folder and paper there is no node, so a bundle there that isn't as it was written was
+changed by someone, and the one way to write it (§2.4) is what stops a mark from travelling with it. And what a network wrote on a bundle (which node had it last, how
+many had it before, how long it took) must not reach whoever finds the stick it goes on to.
+
+**What that costs.** The hop count and the age start over on each network, so they can't end a bundle that goes round between networks and sticks. The name can: it is the
+same every time. A program that puts bundles from a folder on a network must remember the names it has put there and never put one there twice.
+
+A node sees more than a carrier: who handed it the bundle, when, and how far it had come. The first node learns where it entered. Someone who mustn't be tied to a
+bundle hands it over on a stick, or reaches that node through Tor or the like.
 
 ## 3. The folder
 
@@ -509,6 +536,9 @@ refusal, and 2 on a mistake in the arguments. A key is never shown without "Not 
   It says that the bundles are addressed to the shared drop, so that whoever finds the stick can't tell whom they are for, and that each person
   who reads from the drop tries every bundle there and only the person each was sealed to can open it. Without `--drop` nothing changes.
 - **`sn card <contact> --qr <dir>`**, **`sn qr write`**, **`sn qr show`** and **`sn qr read`** carry a bundle or a card by QR codes and paper, and are in §7.5.
+- **`sn receive <file>… --into <folder>`** reads each file as a bundle that came over a Bundle Protocol network (`Bundle::from_network`, §2.8) and puts what its
+  sender wrote in the folder with `folder::put`, ready for `sn take <folder>`. It needs no key. A bundle already there is said to be. A file that is
+  refused is named with the reason and the rest go on; the exit status is then 1. How a node hands over a whole bundle is the node's own affair: `sn` speaks to none.
 - **`sn take <folder> [--keep]`** reads the folder (`folder::take` at `FOLDER_CAP`). A bundle addressed to a mailbox the user gave out, or the group
   endpoint, is opened with the user's key, all the contacts, the app `files` and the seen-set. On success the `id` is written to `seen` **first**,
   then the files into a new `received/` folder, and the bundle is removed from the stick unless `--keep`. Every file name is cleaned: its base

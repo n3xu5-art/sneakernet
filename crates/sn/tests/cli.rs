@@ -270,6 +270,52 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// `sent` as an ordinary node hands it over (RFC 9171 §5.4): one hop counted, `[16, 0]` now `[16, 1]`, and a block that names the node put
+/// before the others. Written byte by byte, so that no Bundle Protocol library of ours has a say.
+fn passed_on(sent: &[u8]) -> Vec<u8> {
+    let hops = [0x85, 0x0a, 0x02, 0x00, 0x00, 0x43, 0x82, 0x10, 0x00];
+    let at = sent.windows(hops.len()).position(|w| w == hops).unwrap();
+    let node = b"\x85\x06\x09\x00\x00\x4c\x82\x01\x69//relay1/";
+    [&sent[..at], node, &hops[..8], &[1], &sent[at + hops.len()..]].concat()
+}
+
+#[test]
+fn a_bundle_that_crossed_a_network_is_received_and_taken() {
+    let world = World::new();
+    let (alice, bob) = pair(&world);
+    let (sticks, drop) = (world.root.join("stick"), world.root.join("drop"));
+    let f = alice.work.join("note.txt");
+    fs::write(&f, "by way of someone's relay").unwrap();
+    assert_eq!(alice.send(&["bob"], &sticks, &[&f]).status, 0);
+    let sent = bundles(&sticks).remove(0);
+
+    let arrived = world.root.join("from-the-node.bin");
+    let bytes = passed_on(&fs::read(&sent).unwrap());
+    fs::write(&arrived, &bytes).unwrap();
+    assert!(Bundle::decode(&bytes, 1 << 20).is_err(), "it isn't a folder's bundle any more");
+    let receive = ["receive", arrived.to_str().unwrap(), "--into", drop.to_str().unwrap()];
+    let said = bob.ok(&receive);
+    assert!(said.contains("Put 1 bundle"), "{said}");
+    // The very file Alice sent, name and all, and nothing of the trip.
+    assert_eq!(bundles(&drop).remove(0).file_name(), sent.file_name());
+    assert_eq!(fs::read(bundles(&drop).remove(0)).unwrap(), fs::read(&sent).unwrap());
+    let again = bob.ok(&receive);
+    assert!(again.contains("already in that folder") && again.contains("Put 0 bundles"), "{again}");
+
+    let junk = world.root.join("junk");
+    fs::write(&junk, "not a bundle").unwrap();
+    let out = bob.run(&["receive", junk.to_str().unwrap(), "/nowhere/at-all", "--into", drop.to_str().unwrap()], "");
+    assert_eq!(out.status, 1);
+    assert!(
+        out.text.contains("junk: refused. The bytes are not a bundle.") && out.text.contains("at-all: refused. There is no such file."),
+        "{}",
+        out.text
+    );
+
+    assert_eq!(bob.take(&drop, &[]).status, 0);
+    assert_eq!(bob.received(), vec![("note.txt".to_owned(), fs::read(&f).unwrap())]);
+}
+
 #[test]
 fn a_drop_bundle_is_blind_and_only_its_person_opens_it() {
     let world = World::new();
