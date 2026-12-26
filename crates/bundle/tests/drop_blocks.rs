@@ -91,7 +91,8 @@ fn tagging_takes_the_stamp_away_and_stamping_asks_a_sensible_worth() {
 
 #[test]
 fn a_stamp_moved_to_another_bundle_pays_nothing_there() {
-    let made = stamped_and_tagged(true);
+    let mut made = stamped_and_tagged(true);
+    made.stamp(16).unwrap();
     let bytes = made.encode();
     let nonce = {
         let parsed = bp7::Bundle::try_from(bytes.as_slice()).unwrap();
@@ -100,7 +101,7 @@ fn a_stamp_moved_to_another_bundle_pays_nothing_there() {
     };
     // Each change is one a flooder would make to turn one paid bundle into many: a new sequence number, another lifetime, another mailbox,
     // another day, another tag, another payload. Over each, the old nonce is (nearly always) worth too little; it must never be worth what it was by design, so
-    // it is judged here on the claim the stamp made: at least 8 bits. With 8 bits a nonce has a 1 in 256 chance by luck, so each change
+    // it is judged here on the claim the stamp made: at least 16 bits. A nonce has a 1 in 65,536 chance of that by luck (at 8 bits it was 1 in 256, and two in one run failed CI), so each change
     // is tried with a few values and must lose the stamp on most of them.
     let mut kept = 0;
     let mut tries = 0;
@@ -133,7 +134,7 @@ fn a_stamp_moved_to_another_bundle_pays_nothing_there() {
         for variant in variants {
             tries += 1;
             match Bundle::decode(&variant, FOLDER_CAP) {
-                Ok(read) if read.postage() >= 8 => kept += 1,
+                Ok(read) if read.postage() >= 16 => kept += 1,
                 Ok(_) | Err(Refused::BadPostage) => {}
                 Err(other) => panic!("refused as {other:?}"),
             }
