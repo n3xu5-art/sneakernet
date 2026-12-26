@@ -204,8 +204,7 @@ can be turned off.
 
 A tagged or stamped bundle is read by a reader of SN-1a as `OtherBlock`: these blocks are new in SN-10.
 
-*The numbers were 192 and 193 until 12-26.* dtn7-go and NASA's ION use those for blocks of their own, and dtn7-go refused a tagged or stamped bundle over it (tried with its
-main branch at `49d9221`). No program had written either block, so nothing in use changed.
+*The numbers were 192 and 193 until 12-26.* dtn7-go and NASA's ION use those for blocks of their own. No program had written either block, so nothing in use changed.
 
 ### 2.8 Across a Bundle Protocol network
 
