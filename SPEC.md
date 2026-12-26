@@ -1,5 +1,9 @@
 # Sneakernet bundle, folder, envelope, `sn` and QR and paper: specification (SN-1a, SN-1b, SN-1c, SN-2a, SN-10)
 
+**The format has a home of its own:** [n3xu5-art/standards, `forks/sneakernet`](https://github.com/n3xu5-art/standards/tree/main/forks/sneakernet).
+Build from that text, which has test files and a checker, and propose changes to the format there. This file says how the crates here do it, and
+why. If the two differ, one of them is a bug.
+
 This is what `sneakernet-bundle` and `sneakernet-folder` build and read today. The reasons are in n3xu5's
 `docs/design/SNEAKERNET.md` (§3, §4.1). Where this text and the code disagree, the tests in `crates/*/tests` say which is right, and one
 of them is a bug. The envelope (what is inside the payload) is §4 (SN-1b); the contact card, the safety number and the `sn` program are §5 and §6 (SN-1c); the QR and paper bearer is §7 (SN-2a); the drop blocks (§2.7) and the envelope's three tiers (§4.6) are SN-10.
@@ -109,7 +113,8 @@ and size rules too (`LifetimeTooLong`, `TooBig`), so what `new` returns always d
 ### 2.4 One way to write it
 
 After a bundle passes every rule above, `decode` writes it again and compares with what it read. If they differ it is refused as
-`NotCanonical`. This keeps out, for instance, a definite-length outer array, a CRC on a block that has none here, non-shortest
+`NotCanonical`. It also refuses a hop count or an age above 0, which a Bundle Protocol node on the way would write (RFC 9171 §4.4.3, §5.4): bundles can't
+cross one yet. This keeps out, for instance, a definite-length outer array, a CRC on a block that has none here, non-shortest
 integers and block flags that RFC 9171 allows but this format never writes.
 
 ### 2.5 What a carrier sees
