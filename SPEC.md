@@ -42,8 +42,8 @@ The bundle is one CBOR indefinite-length array (`9f` ... `ff`, RFC 9171 §4.1) o
 | | lifetime | milliseconds, at most 31,536,000,000 (365 days); 30 days (2,592,000,000) by default |
 | Bundle Age (type 7, number 3) | age in ms | **only** when the creation time is 0; 0 when made |
 | Hop Count (type 10, number 2) | `[limit, count]` | `[16, 0]` when made; the count never exceeds the limit |
-| Postage (type 192, number 4) | 8 bytes: a nonce | **optional**; at most one (§2.7) |
-| Delivery tag (type 193, number 5) | 16 bytes: a tag | **optional**; at most one (§2.7) |
+| Postage (type 231, number 4) | 8 bytes: a nonce | **optional**; at most one (§2.7) |
+| Delivery tag (type 232, number 5) | 16 bytes: a tag | **optional**; at most one (§2.7) |
 | Payload (type 1, number 1) | the payload | **last**; exactly one |
 
 All blocks other than the primary have block flags 0 and no CRC. The destination's scheme is `dtn`, node `sn`.
@@ -160,7 +160,7 @@ Two extension blocks make shared drops survivable (n3xu5-rs `docs/design/SNEAKER
 the range RFC 9171 §9.1 leaves for private use, with block flags 0 and no CRC like every block here, and both are refused whole when
 malformed. Their data is raw bytes, not CBOR.
 
-**Postage** (type 192) is a proof of work a full drop keeps bundles by: the most postage per byte stays. Its data is an 8-byte nonce. A
+**Postage** (type 231) is a proof of work a full drop keeps bundles by: the most postage per byte stays. Its data is an 8-byte nonce. A
 stamp is made over every field of the bundle that a carrier can't change without making another bundle, and none that changes on the way:
 
 ```
@@ -189,7 +189,7 @@ every byte of a bundle is either under the stamp or fixed by the format.
 `815cdd6af1b88ae021f3156e94eb830e`, `stamped` is `c5acc8f67e33cd7770c27fb9abb2a5eca8b70cebbf4d2581767cb9a4021c8703`, and the first nonce
 from 0 worth at least 8 bits is 10, worth exactly 8. The test `the_spec_vector` (in `crates/bundle/src/blocks.rs`) checks all three.
 
-**The delivery tag** (type 193) lets every holder let a delivered bundle go. Its data is 16 bytes: the first 16 of
+**The delivery tag** (type 232) lets every holder let a delivered bundle go. Its data is 16 bytes: the first 16 of
 `SHA-256("sneakernet delivery tag v1" || 0x00 || r)`, where `r` is 32 random bytes the sender puts inside the envelope (`tag`, §4.2).
 When the recipient opens it, their device later releases `r` (as an empty file named by its 64 lowercase hex digits in a drop's `tags/`,
 SN-11), and anyone who sees `r` hashes it and drops the bundle whose tag it is. A reader releases `r` only if the bundle's tag is the
@@ -202,6 +202,9 @@ The sender knows `r` too, so a sender who watches drops can learn where the reci
 can be turned off.
 
 A tagged or stamped bundle is read by a reader of SN-1a as `OtherBlock`: these blocks are new in SN-10.
+
+*The numbers were 192 and 193 until 12-26.* dtn7-go and NASA's ION use those for blocks of their own, and dtn7-go refused a tagged or stamped bundle over it (tried with its
+main branch at `49d9221`). No program had written either block, so nothing in use changed.
 
 ### 2.8 Across a Bundle Protocol network
 

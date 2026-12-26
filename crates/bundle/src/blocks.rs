@@ -7,10 +7,11 @@ use std::fmt;
 
 use sha2::{Digest, Sha256};
 
-/// The block type of postage: from the range RFC 9171 §9.1 leaves for private use.
-pub const POSTAGE_BLOCK: u64 = 192;
-/// The block type of the delivery tag: the next of that range.
-pub const TAG_BLOCK: u64 = 193;
+/// The block type of postage: from the range RFC 9171 §9.1 leaves for private use, away from its start, where other programs have theirs
+/// (dtn7-go 192 to 195, ION 192 to 197). It was 192 until 12-26, and dtn7-go refused a bundle over it.
+pub const POSTAGE_BLOCK: u64 = 231;
+/// The block type of the delivery tag: the next of that range (193 until 12-26).
+pub const TAG_BLOCK: u64 = 232;
 /// The most postage [`crate::Bundle::stamp`] makes: about 4 billion hashes, minutes on a laptop. A drop asks 20 or so (a second on a phone).
 pub const MAX_STAMP: u8 = 32;
 

@@ -90,6 +90,17 @@ fn blocks_the_network_added_are_dropped_unread() {
 }
 
 #[test]
+fn other_programs_own_blocks_are_not_taken_for_ours() {
+    // dtn7-go and ION both write blocks of types 192 and 193, with CBOR of their own in them. Ours had those numbers once.
+    let sent = made(true, true);
+    let arrived = crossed(&sent, |b| {
+        b.canonicals.insert(0, new_canonical_block(192, 90, 0, CanonicalData::Unknown(vec![0x05])));
+        b.canonicals.insert(0, new_canonical_block(193, 91, 0, CanonicalData::Unknown(vec![0x83, 0, 1, 2])));
+    });
+    assert_eq!(Bundle::from_network(&arrived, FOLDER_CAP).unwrap().encode(), sent);
+}
+
+#[test]
 fn a_block_the_bundle_depends_on_is_not_dropped() {
     // "Delete the bundle if you can't process this block", and a block that says something here is still encrypted.
     for (kind, flags) in [(200, 0x04), (200, 0x14), (12, 0), (12, 0x01)] {
@@ -196,7 +207,7 @@ proptest! {
         payload in proptest::collection::vec(any::<u8>(), 0..300),
         dated in any::<bool>(),
         drop_blocks in any::<bool>(),
-        trip in proptest::collection::vec((0_u64..100_000, 193_u64..400, proptest::collection::vec(any::<u8>(), 0..40), 0_u8..3), 1..=16),
+        trip in proptest::collection::vec((0_u64..100_000, 191_u64..230, proptest::collection::vec(any::<u8>(), 0..40), 0_u8..3), 1..=16),
     ) {
         let mut bundle = Bundle::new(&Mailbox::BLIND, payload, DEFAULT_LIFETIME, dated).unwrap();
         if drop_blocks {
