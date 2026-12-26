@@ -66,11 +66,13 @@ impl Bundle {
         if payload.len() >= FOLDER_CAP {
             return Err(Refused::TooBig);
         }
-        let mut sequence = [0_u8; 8];
+        // 32 bits, though a reader takes 64: NASA's ION keeps no more, and passes a longer number on cut short (SPEC §2.1).
+        let mut sequence = [0_u8; 4];
         getrandom::fill(&mut sequence).map_err(|_| Refused::NoRandomness)?;
         // A clock before 2000 is no clock: such a bundle is left undated.
         let day_ms = dated.then(today).flatten();
-        let bundle = Bundle { destination: *dest, payload, lifetime, day_ms, sequence: u64::from_be_bytes(sequence), tag: None, postage: None };
+        let bundle =
+            Bundle { destination: *dest, payload, lifetime, day_ms, sequence: u64::from(u32::from_be_bytes(sequence)), tag: None, postage: None };
         // The cap is on the whole bundle, as `decode` checks it, not only on the payload.
         if bundle.encode().len() > FOLDER_CAP {
             return Err(Refused::TooBig);

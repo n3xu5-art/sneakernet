@@ -56,8 +56,9 @@ All blocks other than the primary have block flags 0 and no CRC. The destination
   The key opens and signs nothing. Example: the key of bytes 0 to 31 is `snkey:aaaqeayeaudaocajbifqydiob4ibceqtcqkrmfyydenbwha5dypq`, and its
   mailbox is `dtn://sn/lwyxzwwkg2h7axudj7oqpwc3v4`. A mailbox made before keys (a random token) still works; it just can't be registered.
 - **Creation time.** Either **a day boundary**: midnight UTC, in milliseconds of DTN time (since 2000-01-01T00:00:00Z), so a multiple of
-  86,400,000 and not 0; or **0, with a Bundle Age block**, for a bundle made with "no date". The sequence number is 64 random bits, so two
-  bundles of the same day look nothing alike.
+  86,400,000 and not 0; or **0, with a Bundle Age block**, for a bundle made with "no date". The sequence number is 32 random bits, so two
+  bundles of the same day look nothing alike. A reader takes any number up to 64 bits, which writers used until 12-26: NASA's ION (4.2.0) keeps 32 and cuts a
+  longer one short, so what comes out of it is another bundle, with another file name and its postage void.
 - **No fragments.** The is-fragment flag is never set and there are no fragment fields.
 
 ### 2.2 The rules, and what is refused
@@ -120,14 +121,14 @@ integers and block flags that RFC 9171 allows but this format never writes.
 
 ### 2.5 What a carrier sees
 
-The bytes of the bundle: its size, the day (or nothing), the lifetime, the mailbox (or that it is blind), 64 random bits of sequence
-number, how much postage it paid, and its delivery tag if it has one. Not who sent it, who it is for, what it is, how many recipients there
+The bytes of the bundle: its size, the day (or nothing), the lifetime, the mailbox (or that it is blind), 32 random bits of sequence
+number (64 in older ones), how much postage it paid, and its delivery tag if it has one. Not who sent it, who it is for, what it is, how many recipients there
 are, or the time of day. A node of a network sees more (§2.8). A public envelope (§4.6) is readable by anyone who looks: public means public.
 
 ### 2.6 Example
 
 A dated bundle to the mailbox of the bytes 0 to 15 (`dtn://sn/aaaqeayeaudaocajbifqydiob4`), made on 2026-12-16 (day 9,846), sequence
-number `0x0123456789abcdef`, the default 30-day lifetime, payload `hello`. The test `crates/bundle/tests/spec_example.rs` builds
+number `0x0123456789abcdef` (64 bits, as older writers made them, so that every reader is tried on one), the default 30-day lifetime, payload `hello`. The test `crates/bundle/tests/spec_example.rs` builds
 these bytes and fails if they change.
 
 ```
@@ -203,8 +204,7 @@ can be turned off.
 
 A tagged or stamped bundle is read by a reader of SN-1a as `OtherBlock`: these blocks are new in SN-10.
 
-*The numbers were 192 and 193 until 12-26.* dtn7-go and NASA's ION use those for blocks of their own, and dtn7-go refused a tagged or stamped bundle over it (tried with its
-main branch at `49d9221`). No program had written either block, so nothing in use changed.
+*The numbers were 192 and 193 until 12-26.* dtn7-go and NASA's ION use those for blocks of their own. No program had written either block, so nothing in use changed.
 
 ### 2.8 Across a Bundle Protocol network
 

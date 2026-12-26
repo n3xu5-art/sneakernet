@@ -66,6 +66,18 @@ fn two_bundles_of_the_same_things_differ() {
 }
 
 #[test]
+fn a_new_sequence_number_fits_32_bits() {
+    // NASA's ION cuts a longer one short, and then it is another bundle. Longer ones are still read: see spec_example.rs.
+    for dated in [true, false] {
+        for _ in 0..32 {
+            let bytes = Bundle::new(&Mailbox::BLIND, vec![1], DEFAULT_LIFETIME, dated).unwrap().encode();
+            let sequence = bp7::Bundle::try_from(bytes.as_slice()).unwrap().primary.creation_timestamp.seqno();
+            assert!(u32::try_from(sequence).is_ok(), "{sequence:#x}");
+        }
+    }
+}
+
+#[test]
 fn mailboxes_are_written_in_one_way() {
     let mailbox = Mailbox::random().unwrap();
     let text = mailbox.to_string();
