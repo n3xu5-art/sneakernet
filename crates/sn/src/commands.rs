@@ -44,6 +44,7 @@ pub fn run(ctx: &mut Context<'_>, command: Command) -> Result<(), Refusal> {
         Command::Contact { what: ContactCommand::Add { contact, card, yes } } => contact_add(ctx, &contact, &card, yes),
         Command::Contacts => contacts(ctx),
         Command::Send { to, on, drop, files, passphrase_file } => send(ctx, &to, &on, drop, &files, passphrase_file.as_deref()),
+        Command::Receive { files, into } => receive(ctx, &files, &into),
         Command::Take { folder, keep, passphrase_file } => take(ctx, &folder, keep, passphrase_file.as_deref()),
     }
 }
@@ -367,6 +368,37 @@ fn write_received(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), Refusal
         if !written {
             return Err(failed());
         }
+    }
+    Ok(())
+}
+
+/// What a network's nodes changed is undone (`SPEC.md` §2.8), so a folder holds only what a sender wrote, under the name it was sent with.
+fn receive(ctx: &mut Context<'_>, files: &[PathBuf], into: &Path) -> Result<(), Refusal> {
+    let (mut put, mut refused) = (0_usize, 0_usize);
+    for path in files {
+        let name = path.file_name().map(|n| shown(&n.to_string_lossy())).unwrap_or_default();
+        let read = match folder::plain::read_file(path, FOLDER_CAP as u64) {
+            Ok(Some(bytes)) => Bundle::from_network(&bytes, FOLDER_CAP).map_err(|why| why.to_string()),
+            Ok(None) => Err("There is no such file.".to_owned()),
+            Err(why) => Err(format!("It {why}")),
+        };
+        match read.map(|bundle| folder::put(into, &bundle)) {
+            Ok(Ok(_)) => put += 1,
+            Ok(Err(folder::FolderError::AlreadyThere)) => ctx.say(&format!("{name}: already in that folder.")),
+            // The folder itself won't take a bundle, so it won't take the next one.
+            Ok(Err(why)) => return Err(Refusal(why.to_string())),
+            Err(why) => {
+                refused += 1;
+                ctx.say(&format!("{name}: refused. {why}"));
+            }
+        }
+    }
+    ctx.say(&format!("Put {put} {} in {}.", if put == 1 { "bundle" } else { "bundles" }, into.display()));
+    if put > 0 {
+        ctx.say(&format!("To open what is meant for you: sn take {}", into.display()));
+    }
+    if refused > 0 {
+        return refuse(format!("{refused} {} could not be received, as said above.", if refused == 1 { "file" } else { "files" }));
     }
     Ok(())
 }

@@ -102,6 +102,15 @@ pub enum Command {
         #[command(subcommand)]
         what: QrCommand,
     },
+    /// Put bundles that came over a Bundle Protocol network into a folder, as their senders wrote them, ready for `sn take`.
+    Receive {
+        /// Files, each a bundle as a node handed it over.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// The folder to put them in: a stick, or any folder.
+        #[arg(long, value_name = "FOLDER")]
+        into: PathBuf,
+    },
     /// Take what is meant for you from a stick, into a new folder under your store.
     Take {
         /// The stick: a folder with a `bundles` folder in it.

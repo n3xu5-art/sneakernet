@@ -11,6 +11,9 @@ pub enum Refused {
     /// The bytes aren't a BPv7 bundle at all.
     #[error("The bytes are not a bundle.")]
     NotABundle,
+    /// It crossed a network and has no date, and its age is over its lifetime.
+    #[error("The bundle's lifetime ran out on the way.")]
+    Expired,
     /// The bundle names a sender.
     #[error("The bundle names a sender; it must have none.")]
     HasSource,

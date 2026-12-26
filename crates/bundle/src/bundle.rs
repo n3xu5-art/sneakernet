@@ -1,6 +1,7 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bp7::canonical::{BUNDLE_AGE_BLOCK, HOP_COUNT_BLOCK, PAYLOAD_BLOCK};
+use bp7::bundle::Block as _;
+use bp7::canonical::{BUNDLE_AGE_BLOCK, CanonicalData, HOP_COUNT_BLOCK, PAYLOAD_BLOCK, PREVIOUS_NODE_BLOCK};
 use bp7::crc::{CRC_32, CrcBlock as _, CrcValue};
 use bp7::dtntime::CreationTimestamp;
 use bp7::eid::{DtnAddress, EndpointID};
@@ -31,6 +32,10 @@ const AGE_NUMBER: u64 = 3;
 /// The drop blocks' numbers (SN-10): postage at 4, the delivery tag at 5.
 const POSTAGE_NUMBER: u64 = 4;
 const TAG_NUMBER: u64 = 5;
+/// How every bundle starts (RFC 9171 §4.1).
+const INDEFINITE_ARRAY: u8 = 0x9f;
+/// BPSec's block that says others are encrypted (RFC 9172 §3.8). bp7 names it only with its `bpsec` feature.
+const CONFIDENTIALITY_BLOCK: u64 = 12;
 /// The one bundle flag: must not be fragmented.
 const ONLY_FLAG: u64 = BundleControlFlags::BUNDLE_MUST_NOT_FRAGMENTED.bits();
 
@@ -255,6 +260,73 @@ impl Bundle {
             return Err(Refused::NotCanonical);
         }
         Ok(bundle)
+    }
+
+    /// Reads a bundle that crossed a Bundle Protocol network, and gives back the one its sender wrote (`SPEC.md` §2.8).
+    ///
+    /// A node on the way may count its hop, raise the age and add blocks of its own (RFC 9171 §4.4, §5.4). All of that is undone, never kept,
+    /// and what is left must be a bundle [`Bundle::decode`] takes: its bytes, and so its name in a folder, are the ones it set out with.
+    /// For bytes that came from a node only. What comes by stick, paper or QR was touched by no node, and `decode` is what reads it.
+    pub fn from_network(bytes: &[u8], cap: usize) -> Result<Bundle, Refused> {
+        if bytes.len() > cap {
+            return Err(Refused::TooBig);
+        }
+        let mut parsed = bp7::Bundle::try_from(bytes).map_err(|_| Refused::NotABundle)?;
+        // Judged here, because writing the bundle again would mend a checksum that was wrong, or a first block written another way: no node may
+        // change a byte of that one (RFC 9171 §4.3.1).
+        if !parsed.primary.check_crc() {
+            return Err(Refused::PrimaryCrcWrong);
+        }
+        if bytes.first() != Some(&INDEFINITE_ARRAY) || !bytes.get(1..).is_some_and(|rest| rest.starts_with(&parsed.primary.to_cbor())) {
+            return Err(Refused::NotCanonical);
+        }
+        if parsed.canonicals.iter().any(|block| !block.check_crc()) {
+            return Err(Refused::Malformed);
+        }
+        let dated = parsed.primary.creation_timestamp.dtntime() != 0;
+        let lifetime = parsed.primary.lifetime.as_millis();
+        let mut kept = Vec::with_capacity(5);
+        for mut block in std::mem::take(&mut parsed.canonicals) {
+            let number = match block.block_type {
+                BUNDLE_AGE_BLOCK if !dated => {
+                    if block.bundle_age_get().is_some_and(|age| age > lifetime) {
+                        return Err(Refused::Expired);
+                    }
+                    block.bundle_age_update(0);
+                    AGE_NUMBER
+                }
+                HOP_COUNT_BLOCK => {
+                    // A count over the limit is left as it is, for `decode` to refuse.
+                    if let Some((limit, count)) = block.hop_count_get()
+                        && count <= limit
+                    {
+                        block.set_data(CanonicalData::HopCount(limit, 0));
+                    }
+                    HOP_COUNT_NUMBER
+                }
+                POSTAGE_BLOCK => POSTAGE_NUMBER,
+                TAG_BLOCK => TAG_NUMBER,
+                PAYLOAD_BLOCK => block.block_number,
+                // The network's own, dropped unread; but not if it says the bundle means nothing without it (RFC 9171 §5.6, step 4), or
+                // that part of the bundle is still encrypted for the network (RFC 9172 §3.8).
+                BUNDLE_AGE_BLOCK | PREVIOUS_NODE_BLOCK => continue,
+                CONFIDENTIALITY_BLOCK => return Err(Refused::OtherBlock),
+                _ if block.block_control_flags & BlockControlFlags::BLOCK_DELETE_BUNDLE.bits() != 0 => return Err(Refused::OtherBlock),
+                _ => continue,
+            };
+            block.block_number = number;
+            block.block_control_flags = 0;
+            block.crc = CrcValue::CrcNo;
+            kept.push(block);
+        }
+        // The order they are written in: the age, the hop count, postage, the tag, the payload.
+        kept.sort_by_key(|block| match block.block_type {
+            BUNDLE_AGE_BLOCK => 0,
+            PAYLOAD_BLOCK => u64::MAX,
+            other => other,
+        });
+        parsed.canonicals = kept;
+        Bundle::decode(&parsed.to_cbor(), cap)
     }
 
     /// Where the bundle is addressed.

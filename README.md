@@ -8,7 +8,8 @@ This repository holds the first parts of the suite:
 
 - **`sneakernet-bundle`** (`crates/bundle`): the bundle. A strict profile of a BPv7 bundle (RFC 9171) with no sender, no reports, no
   fragments, a random mailbox as destination, a day instead of a clock time and one payload. `Bundle::decode` refuses, whole and by name,
-  anything that is not exactly that, and checks the size before it parses a byte.
+  anything that is not exactly that, and checks the size before it parses a byte. `Bundle::from_network` reads one that ordinary Bundle Protocol
+  nodes passed on, and gives back exactly what was sent.
 - **`sneakernet-folder`** (`crates/folder`): the folder bearer. A plain directory of bundles, each named by the SHA-256 of its bytes, with a
   `README.txt` anyone can read. Putting never overwrites; taking reads only plain files of a safe size and names everything else it
   leaves alone. Nothing is ever deleted.
@@ -56,6 +57,13 @@ sn card bob --qr bob-card-codes       # the same for a card; sn qr read ... save
 ```
 
 A message may be at most 64 KiB, so a bundle of a small file or a note goes this way and a large one goes on a stick.
+
+Over somebody's Bundle Protocol network (RFC 9171), a file from a stick's `bundles` folder can be handed to any node as it is. Where it comes out,
+`receive` takes off what the network put on it and gives back the file that was sent:
+
+```
+sn receive from-the-node.bundle --into /tmp/drop   # then: sn take /tmp/drop
+```
 
 Your files are kept in `$SN_HOME`, or else your data folder (`~/.local/share/sneakernet`). Every key is shown with "Not yet post-quantum.".
 `SPEC.md` §5 and §6 say exactly what a card, the safety number and each command are, and §7 the QR and paper bearer.
